@@ -1,0 +1,486 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil privé d'un client de la Librairie Kœur (PII isolée).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifiant Firebase Auth du client."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Adresse e-mail du client."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Nom complet affiché."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 15,
+          "pattern": "^(|0[0-9]{9})$",
+          "description": "Numéro Mobile Money RDC à 10 chiffres."
+        },
+        "creditUsd": {
+          "type": "number",
+          "description": "Crédit client disponible en USD."
+        },
+        "creditCdf": {
+          "type": "number",
+          "description": "Crédit client disponible en CDF."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "creditUsd", "creditCdf", "createdAt", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Liste blanche des administrateurs autorisés.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Book": {
+      "title": "Book",
+      "description": "Livre numérique PDF disponible au catalogue Librairie Kœur.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "author": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Romans", "Essais & Histoire", "Poésie", "Beaux-livres", "Jeunesse"]
+        },
+        "priceUsd": {
+          "type": "number"
+        },
+        "priceCdf": {
+          "type": "number"
+        },
+        "synopsis": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "author", "category", "priceUsd", "priceCdf", "active", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Commande numérique verrouillée avec suivi Mobile Money USD/CDF et validation à 6 chiffres.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "CDF"]
+        },
+        "subtotal": {
+          "type": "number"
+        },
+        "creditApplied": {
+          "type": "number"
+        },
+        "amountDue": {
+          "type": "number"
+        },
+        "payerPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^0[0-9]{9}$"
+        },
+        "payerName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "beneficiaryName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "beneficiaryPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^0[0-9]{9}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_payment", "needs_review", "confirmed", "expired"]
+        },
+        "expiresAtMs": {
+          "type": "number"
+        },
+        "items": {
+          "type": "array"
+        },
+        "validationCodeHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "codeValidated": {
+          "type": "boolean"
+        },
+        "submittedCodeHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "transactionRef": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "amountReceived": {
+          "type": "number"
+        },
+        "surplusAmount": {
+          "type": "number"
+        },
+        "surplusChoice": {
+          "type": "string",
+          "enum": ["none", "credit", "refund"]
+        },
+        "transferFee": {
+          "type": "number"
+        },
+        "netRefundAmount": {
+          "type": "number"
+        },
+        "refundStatus": {
+          "type": "string",
+          "enum": ["none", "pending", "completed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userEmail",
+        "userName",
+        "currency",
+        "subtotal",
+        "creditApplied",
+        "amountDue",
+        "payerPhone",
+        "beneficiaryName",
+        "beneficiaryPhone",
+        "status",
+        "expiresAtMs",
+        "items",
+        "codeValidated",
+        "surplusAmount",
+        "surplusChoice",
+        "transferFee",
+        "netRefundAmount",
+        "refundStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderSecret": {
+      "title": "OrderSecret",
+      "description": "Code de validation à 6 chiffres en clair réservé à l'administration pour envoi/renvoi SMS.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orderId", "code", "createdAt"]
+    },
+    "PaymentTransaction": {
+      "title": "PaymentTransaction",
+      "description": "Référence unique de transaction Mobile Money reçue via MacroDroid (anti-doublon).",
+      "type": "object",
+      "properties": {
+        "transactionRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "CDF"]
+        },
+        "amountReceived": {
+          "type": "number"
+        },
+        "payerName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "payerPhone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "rawSms": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "matchedOrderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["matched", "needs_review", "unmatched"]
+        },
+        "receivedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["transactionRef", "currency", "amountReceived", "rawSms", "status", "receivedAt", "createdAt"]
+    },
+    "SmsLog": {
+      "title": "SmsLog",
+      "description": "Journal des webhooks entrants/sortants MacroDroid et file de réessai.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["inbound", "outbound"]
+        },
+        "eventType": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "recipientPhone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "status": {
+          "type": "string",
+          "enum": ["sent", "queued", "failed", "received"]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "attempts": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "direction", "eventType", "status", "message", "attempts", "createdAt"]
+    },
+    "DailyReport": {
+      "title": "DailyReport",
+      "description": "Rapport quotidien généré à 18 h heure de Lubumbashi (USD et CDF séparés).",
+      "type": "object",
+      "properties": {
+        "reportDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "totalOrders": {
+          "type": "number"
+        },
+        "totalBooksSold": {
+          "type": "number"
+        },
+        "salesUsd": {
+          "type": "number"
+        },
+        "salesCdf": {
+          "type": "number"
+        },
+        "receivedUsd": {
+          "type": "number"
+        },
+        "receivedCdf": {
+          "type": "number"
+        },
+        "summaryText": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "dispatchStatus": {
+          "type": "string",
+          "enum": ["sent", "queued", "pending"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["reportDate", "totalOrders", "totalBooksSold", "salesUsd", "salesCdf", "receivedUsd", "receivedCdf", "summaryText", "dispatchStatus", "createdAt"]
+    },
+    "PublicSettings": {
+      "title": "PublicSettings",
+      "description": "Configuration publique (opérateurs, préfixes, bénéficiaire, taux USD/CDF).",
+      "type": "object",
+      "properties": {
+        "beneficiaryName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "beneficiaryPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^0[0-9]{9}$"
+        },
+        "usdToCdfRate": {
+          "type": "number"
+        },
+        "supportedPrefixes": {
+          "type": "array"
+        },
+        "trustedSmsSenders": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["beneficiaryName", "beneficiaryPhone", "usdToCdfRate", "supportedPrefixes", "trustedSmsSenders", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profils privés des clients (PII strictement isolée au propriétaire ou admin)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Membres administrateurs autorisés."
+    },
+    "/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Catalogue public de livres numériques PDF."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Commandes verrouillées, suivi de paiement Mobile Money et téléchargements."
+    },
+    "/order_secrets/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderSecret" },
+      "description": "Codes de validation à 6 chiffres accessibles uniquement à l'administration."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/PaymentTransaction" },
+      "description": "Références uniques de transactions Mobile Money (anti-doublon)."
+    },
+    "/sms_logs/{logId}": {
+      "schema": { "$ref": "#/entities/SmsLog" },
+      "description": "Journal des communications SMS / MacroDroid."
+    },
+    "/daily_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/DailyReport" },
+      "description": "Rapports quotidiens générés à 18 h (heure de Lubumbashi)."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/PublicSettings" },
+      "description": "Paramètres publics configurables de la librairie."
+    }
+  }
+}

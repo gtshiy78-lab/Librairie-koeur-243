@@ -1,0 +1,6 @@
+{
+  "name": "Librairie Koeur 243",
+  "description": "Librairie indépendante à Kinshasa dédiée à la littérature congolaise, africaine et francophone : romans, essais, poésie, beaux-livres et rencontres littéraires.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
