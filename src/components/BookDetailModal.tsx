@@ -21,7 +21,7 @@ export function BookDetailModal({
   onToggleFavorite,
   onAddToCart,
 }: BookDetailModalProps) {
-  const [activeTab, setActiveTab] = useState<'synopsis' | 'extrait'>('synopsis');
+  const [activeTab, setActiveTab] = useState<'synopsis' | 'chapitres' | 'extrait'>('synopsis');
   const [justAdded, setJustAdded] = useState(false);
 
   useEffect(() => {
@@ -52,103 +52,130 @@ export function BookDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 sm:p-6 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-navy/45 p-4 sm:p-6 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="book-detail-title"
       onClick={onClose}
     >
       <div
-        className="animate-modal-enter relative max-h-[90vh] w-full max-w-[940px] overflow-y-auto bg-surface border border-line"
+        className="animate-modal-enter relative max-h-[90vh] w-full max-w-[960px] overflow-y-auto rounded-2xl bg-surface border border-line shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <button
           type="button"
           onClick={onClose}
           aria-label="Fermer la fiche du livre"
-          className="sticky float-right top-4 right-4 z-20 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-sm border border-line bg-surface/95 text-ink hover:border-line-strong"
+          className="sticky float-right top-4 right-4 z-20 inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface/95 text-navy hover:border-line-strong"
         >
-          <X className="h-5 w-5" strokeWidth={1.75} />
+          <X className="h-5 w-5" strokeWidth={1.85} />
         </button>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8 p-6 sm:p-10 clear-both md:clear-none">
           <div className="md:col-span-5 flex flex-col gap-5">
             <BookCover book={book} size="detail" />
 
-            <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 border-t border-line pt-4 text-xs">
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-xl border border-line bg-paper p-4 text-xs">
               <div>
                 <dt className="text-ink-subtle">Format</dt>
-                <dd className="font-medium text-ink mt-0.5">PDF numérique sécurisé</dd>
+                <dd className="font-semibold text-ink mt-0.5">
+                  {book.hasAttachedPdf ? 'PDF intégral sécurisé' : 'PDF numérique sécurisé'}
+                </dd>
               </div>
               <div>
                 <dt className="text-ink-subtle">Parution</dt>
-                <dd className="font-medium text-ink mt-0.5 tabular-nums">{book.year}</dd>
+                <dd className="font-semibold text-ink mt-0.5 tabular-nums">{book.year}</dd>
               </div>
               <div>
                 <dt className="text-ink-subtle">Éditeur</dt>
-                <dd className="font-medium text-ink mt-0.5">{book.publisher}</dd>
+                <dd className="font-semibold text-ink mt-0.5">{book.publisher}</dd>
               </div>
               <div>
                 <dt className="text-ink-subtle">Pagination</dt>
-                <dd className="font-medium text-ink mt-0.5 tabular-nums">{book.pages} pages</dd>
+                <dd className="font-semibold text-ink mt-0.5 tabular-nums">{book.pages} pages</dd>
               </div>
+              {book.originalTitle && (
+                <div>
+                  <dt className="text-ink-subtle">Titre original</dt>
+                  <dd className="font-semibold text-ink mt-0.5 italic">{book.originalTitle}</dd>
+                </div>
+              )}
+              {book.translator && (
+                <div>
+                  <dt className="text-ink-subtle">Traduction</dt>
+                  <dd className="font-semibold text-ink mt-0.5">{book.translator}</dd>
+                </div>
+              )}
               <div className="col-span-2">
                 <dt className="text-ink-subtle">ISBN-13</dt>
-                <dd className="font-medium text-ink mt-0.5 tabular-nums">{book.isbn}</dd>
+                <dd className="font-semibold text-ink mt-0.5 tabular-nums">{book.isbn}</dd>
               </div>
+              {book.editionNote && (
+                <div className="col-span-2">
+                  <dt className="text-ink-subtle">Édition</dt>
+                  <dd className="font-medium text-ink mt-0.5">{book.editionNote}</dd>
+                </div>
+              )}
             </dl>
           </div>
 
           <div className="md:col-span-7 flex flex-col">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-              <span>{book.category}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-ink-muted">
+              <span className="text-cobalt">{book.category}</span>
               <span aria-hidden="true">·</span>
               <span>{book.language}</span>
               <span aria-hidden="true">·</span>
               <span>PDF nominatif</span>
+              {book.editorialTag && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-indigo-cta font-semibold">{book.editorialTag}</span>
+                </>
+              )}
             </div>
 
             <h2
               id="book-detail-title"
-              className="mt-2 font-editorial text-3xl sm:text-4xl font-semibold leading-[1.08] text-ink balance-text"
+              className="mt-2 font-editorial text-3xl sm:text-4xl font-extrabold leading-[1.08] text-navy balance-text"
             >
               {book.title}
             </h2>
 
             {book.subtitle && (
-              <p className="mt-1 font-editorial italic text-lg text-ink-muted">{book.subtitle}</p>
+              <p className="mt-1.5 font-tagline italic text-lg text-ink-muted">{book.subtitle}</p>
             )}
 
-            <p className="mt-2 text-base font-medium text-ink">{book.author}</p>
+            <p className="mt-2 text-base font-semibold text-ink">{book.author}</p>
 
-            <div className="mt-6 flex items-baseline justify-between gap-4 border-y border-line py-4 tabular-nums">
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-cobalt-border bg-cobalt-soft px-5 py-4 tabular-nums">
               <div>
-                <div className="text-2xl font-semibold text-ink">
-                  {formatMoney(book.priceUsd, 'USD')}
+                <div className="text-2xl font-extrabold text-navy">
+                  {formatMoney(convertUsdToCdf(book.priceUsd, usdToCdfRate), 'CDF')}
                 </div>
-                <div className="text-xs text-ink-subtle mt-0.5">
-                  ou {formatMoney(convertUsdToCdf(book.priceUsd, usdToCdfRate), 'CDF')}
+                <div className="text-xs font-medium text-ink-muted mt-0.5">
+                  ou {formatMoney(book.priceUsd, 'USD')}
+                  {book.isTestPrice ? ' · Prix de test provisoire' : ''}
                 </div>
               </div>
-              <div className="text-xs font-medium text-cobalt">
-                Disponible immédiatement après confirmation
+              <div className="text-xs font-semibold text-success">
+                Disponible après confirmation
               </div>
             </div>
 
-            <div className="mt-6 flex flex-col sm:flex-row gap-3">
+            <div className="mt-5 flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
                 onClick={handleAdd}
-                className="flex-1 inline-flex cursor-pointer items-center justify-center gap-2 rounded-sm bg-cobalt px-6 py-3 text-sm font-medium text-white transition-colors hover:bg-cobalt-hover min-h-[44px] whitespace-nowrap"
+                className="flex-1 inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-indigo-cta px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover min-h-[44px] whitespace-nowrap"
               >
                 {justAdded ? (
                   <>
-                    <Check className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                    <Check className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
                     <span>Ajouté au panier</span>
                   </>
                 ) : (
                   <>
-                    <ShoppingBag className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                    <ShoppingBag className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                     <span>Ajouter au panier</span>
                   </>
                 )}
@@ -157,15 +184,15 @@ export function BookDetailModal({
               <button
                 type="button"
                 onClick={() => onToggleFavorite(book.id)}
-                className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-sm border px-5 py-3 text-sm font-medium transition-colors min-h-[44px] whitespace-nowrap ${
+                className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border px-5 py-3 text-sm font-semibold transition-colors min-h-[44px] whitespace-nowrap ${
                   isFavorite
                     ? 'border-cobalt bg-cobalt-soft text-cobalt'
-                    : 'border-line bg-surface text-ink hover:border-line-strong'
+                    : 'border-line bg-surface text-navy hover:border-line-strong'
                 }`}
               >
                 <Heart
                   className="h-4 w-4"
-                  strokeWidth={1.75}
+                  strokeWidth={1.85}
                   fill={isFavorite ? 'currentColor' : 'none'}
                   aria-hidden="true"
                 />
@@ -173,44 +200,81 @@ export function BookDetailModal({
               </button>
             </div>
 
-            <div className="mt-8 border-b border-line flex items-center gap-6">
+            <div className="mt-7 border-b border-line flex items-center gap-5 overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setActiveTab('synopsis')}
-                className={`cursor-pointer pb-2.5 text-sm font-medium transition-colors border-b-2 -mb-px ${
+                className={`cursor-pointer pb-2.5 text-sm font-semibold transition-colors border-b-2 -mb-px whitespace-nowrap ${
                   activeTab === 'synopsis'
-                    ? 'border-cobalt text-ink'
-                    : 'border-transparent text-ink-muted hover:text-ink'
+                    ? 'border-indigo-cta text-navy'
+                    : 'border-transparent text-ink-muted hover:text-navy'
                 }`}
               >
                 Présentation
               </button>
+              {book.chapters && book.chapters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('chapitres')}
+                  className={`cursor-pointer pb-2.5 text-sm font-semibold transition-colors border-b-2 -mb-px whitespace-nowrap ${
+                    activeTab === 'chapitres'
+                      ? 'border-indigo-cta text-navy'
+                      : 'border-transparent text-ink-muted hover:text-navy'
+                  }`}
+                >
+                  Sommaire ({book.chapters.length})
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('extrait')}
-                className={`cursor-pointer pb-2.5 text-sm font-medium transition-colors border-b-2 -mb-px ${
+                className={`cursor-pointer pb-2.5 text-sm font-semibold transition-colors border-b-2 -mb-px whitespace-nowrap ${
                   activeTab === 'extrait'
-                    ? 'border-cobalt text-ink'
-                    : 'border-transparent text-ink-muted hover:text-ink'
+                    ? 'border-indigo-cta text-navy'
+                    : 'border-transparent text-ink-muted hover:text-navy'
                 }`}
               >
-                Lire un extrait
+                Aperçu
               </button>
             </div>
 
-            <div className="mt-4 text-[15px] leading-[1.7] text-ink-muted">
-              {activeTab === 'synopsis' ? (
-                <p>{book.synopsis}</p>
-              ) : (
-                <blockquote className="font-editorial italic text-xl leading-[1.55] text-ink">
+            <div className="mt-4 text-[15px] leading-[1.68] text-ink-muted">
+              {activeTab === 'synopsis' && <p>{book.synopsis}</p>}
+              {activeTab === 'chapitres' && book.chapters && (
+                <ol className="divide-y divide-line rounded-xl border border-line bg-paper text-sm">
+                  {book.chapters.map((ch) => (
+                    <li
+                      key={ch.number}
+                      className="flex items-baseline justify-between gap-3 px-4 py-2.5"
+                    >
+                      <span className="text-ink">
+                        <span className="font-semibold text-navy tabular-nums mr-1.5">
+                          {ch.number}.
+                        </span>
+                        {ch.title}
+                      </span>
+                      <span className="text-xs text-ink-subtle tabular-nums shrink-0">
+                        p. {ch.page}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              {activeTab === 'extrait' && (
+                <blockquote className="font-tagline italic text-lg leading-[1.6] text-ink">
                   {book.excerpt}
                 </blockquote>
               )}
             </div>
 
-            <div className="mt-6 border border-line bg-paper px-5 py-4">
-              <p className="text-xs font-medium text-ink">Le mot du libraire</p>
-              <p className="mt-1 text-sm leading-relaxed text-ink-muted">{book.librarianNote}</p>
+            <div className="mt-6 rounded-xl border border-line bg-paper px-5 py-4 space-y-1.5">
+              <p className="text-xs font-semibold text-navy">Note de la librairie</p>
+              <p className="text-sm leading-relaxed text-ink-muted">{book.librarianNote}</p>
+              {book.rightsNote && (
+                <p className="pt-2 border-t border-line text-[11px] leading-relaxed text-ink-subtle">
+                  {book.rightsNote}
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -218,3 +282,4 @@ export function BookDetailModal({
     </div>
   );
 }
+

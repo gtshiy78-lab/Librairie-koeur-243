@@ -78,7 +78,7 @@ service cloud.firestore {
         && data.id is string && data.id == bookId && isValidId(data.id)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
         && data.author is string && data.author.size() >= 1 && data.author.size() <= 140
-        && data.category in ['Romans', 'Essais & Histoire', 'Poésie', 'Beaux-livres', 'Jeunesse']
+        && data.category in ['Spiritualité', 'Romans', 'Essais & Histoire', 'Poésie', 'Beaux-livres', 'Jeunesse']
         && data.priceUsd is number && data.priceUsd > 0 && data.priceUsd <= 10000
         && data.priceCdf is number && data.priceCdf > 0 && data.priceCdf <= 50000000
         && data.active is bool
@@ -145,15 +145,18 @@ service cloud.firestore {
 
     function isValidTransaction(data, txId) {
       return data.keys().hasAll(['transactionRef', 'currency', 'amountReceived', 'rawSms', 'status', 'receivedAt', 'createdAt'])
-        && data.keys().hasOnly(['transactionRef', 'currency', 'amountReceived', 'payerName', 'payerPhone', 'rawSms', 'matchedOrderId', 'status', 'receivedAt', 'createdAt'])
+        && data.keys().hasOnly(['transactionRef', 'currency', 'amountReceived', 'payerName', 'payerPhone', 'rawSms', 'matchedOrderId', 'senderNumber', 'senderVerified', 'decisionReason', 'status', 'receivedAt', 'createdAt'])
         && data.transactionRef is string && data.transactionRef == txId && isValidId(data.transactionRef)
-        && data.currency in ['USD', 'CDF']
+        && data.currency in ['CDF', 'USD']
         && data.amountReceived is number && data.amountReceived > 0
         && (!('payerName' in data) || (data.payerName is string && data.payerName.size() <= 140))
         && (!('payerPhone' in data) || (data.payerPhone is string && data.payerPhone.size() <= 20))
-        && data.rawSms is string && data.rawSms.size() >= 1 && data.rawSms.size() <= 1000
+        && data.rawSms is string && data.rawSms.size() >= 1 && data.rawSms.size() <= 1200
         && (!('matchedOrderId' in data) || (data.matchedOrderId is string && data.matchedOrderId.size() <= 128))
-        && data.status in ['matched', 'needs_review', 'unmatched']
+        && (!('senderNumber' in data) || (data.senderNumber is string && data.senderNumber.size() <= 40))
+        && (!('senderVerified' in data) || data.senderVerified in ['verified', 'unverified_sender', 'missing_sender'])
+        && (!('decisionReason' in data) || (data.decisionReason is string && data.decisionReason.size() <= 500))
+        && data.status in ['pending', 'matched', 'unmatched', 'unexpected', 'rejected', 'duplicate', 'manual_review', 'needs_review']
         && data.receivedAt is string && data.receivedAt.size() <= 64
         && data.createdAt is timestamp;
     }

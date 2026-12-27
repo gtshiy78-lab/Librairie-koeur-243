@@ -4,9 +4,10 @@ import {
   signInWithPopup,
   updateProfile,
 } from 'firebase/auth';
-import { X } from 'lucide-react';
+import { Users, X } from 'lucide-react';
 import { FormEvent, useEffect, useState } from 'react';
 import { auth, googleProvider } from '../firebase';
+import { normalizeName } from '../utils/crypto';
 
 interface AuthModalProps {
   open: boolean;
@@ -88,8 +89,9 @@ export function AuthModal({
       if (mode === 'login') {
         await signInWithEmailAndPassword(auth, email.trim(), password);
       } else {
+        const normalizedFullName = normalizeName(fullName);
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        await updateProfile(cred.user, { displayName: fullName.trim() });
+        await updateProfile(cred.user, { displayName: normalizedFullName });
       }
       onAuthenticated();
       onClose();
@@ -102,43 +104,46 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-navy/45 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
       onClick={onClose}
     >
       <div
-        className="animate-modal-enter w-full max-w-md border border-line bg-surface p-6 sm:p-8"
+        className="animate-modal-enter relative w-full max-w-md rounded-2xl border border-line bg-surface p-6 sm:p-8 shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2
-              id="auth-modal-title"
-              className="font-editorial text-3xl font-semibold text-ink"
-            >
-              {mode === 'login' ? 'Se connecter' : 'Créer un compte'}
-            </h2>
-            <p className="mt-1 text-xs text-ink-muted">
-              {reasonMessage || 'Votre panier est conservé pendant la connexion.'}
-            </p>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Fermer"
+          className="absolute right-4 top-4 cursor-pointer rounded-lg p-1.5 text-ink-muted hover:bg-paper hover:text-navy"
+        >
+          <X className="h-5 w-5" />
+        </button>
+
+        <div className="flex flex-col items-center text-center">
+          <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-full bg-cobalt-soft text-cobalt">
+            <Users className="h-6 w-6" strokeWidth={2} aria-hidden="true" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fermer"
-            className="cursor-pointer p-1 text-ink-muted hover:text-ink"
+          <h2
+            id="auth-modal-title"
+            className="font-editorial text-2xl sm:text-[26px] font-extrabold text-navy"
           >
-            <X className="h-5 w-5" />
-          </button>
+            {mode === 'login' ? 'Connectez-vous' : 'Créer un compte'}
+          </h2>
+          <p className="mt-1.5 max-w-xs text-xs leading-relaxed text-ink-muted">
+            {reasonMessage ||
+              'Pour acheter des livres PDF et conserver votre bibliothèque, connectez-vous ou créez un compte.'}
+          </p>
         </div>
 
         <button
           type="button"
           disabled={loading}
           onClick={handleGoogleSignIn}
-          className="mt-6 w-full cursor-pointer rounded-sm border border-line-strong bg-surface px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:border-cobalt hover:text-cobalt disabled:opacity-60 min-h-[44px]"
+          className="mt-6 w-full cursor-pointer rounded-xl bg-cobalt px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-cobalt-hover disabled:opacity-60 min-h-[46px]"
         >
           Continuer avec Google
         </button>
@@ -152,22 +157,22 @@ export function AuthModal({
         <form onSubmit={handleEmailSubmit} className="space-y-3.5">
           {mode === 'register' && (
             <div>
-              <label htmlFor="auth-name" className="block text-xs font-medium text-ink mb-1">
+              <label htmlFor="auth-name" className="block text-xs font-semibold text-navy mb-1">
                 Nom complet
               </label>
               <input
                 id="auth-name"
                 type="text"
                 value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Ex. Nadia Kabeya"
-                className="w-full rounded-sm border border-line bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-cobalt focus:outline-none"
+                onChange={(e) => setFullName(e.target.value.toUpperCase())}
+                placeholder="EX. JEAN MBUYI"
+                className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm uppercase text-ink focus:border-cobalt focus:bg-surface focus:outline-none"
               />
             </div>
           )}
 
           <div>
-            <label htmlFor="auth-email" className="block text-xs font-medium text-ink mb-1">
+            <label htmlFor="auth-email" className="block text-xs font-semibold text-navy mb-1">
               Adresse e-mail
             </label>
             <input
@@ -177,12 +182,12 @@ export function AuthModal({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="vous@exemple.com"
-              className="w-full rounded-sm border border-line bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-cobalt focus:outline-none"
+              className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink focus:border-cobalt focus:bg-surface focus:outline-none"
             />
           </div>
 
           <div>
-            <label htmlFor="auth-password" className="block text-xs font-medium text-ink mb-1">
+            <label htmlFor="auth-password" className="block text-xs font-semibold text-navy mb-1">
               Mot de passe
             </label>
             <input
@@ -192,12 +197,12 @@ export function AuthModal({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Au moins 6 caractères"
-              className="w-full rounded-sm border border-line bg-surface px-3.5 py-2.5 text-sm text-ink focus:border-cobalt focus:outline-none"
+              className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink focus:border-cobalt focus:bg-surface focus:outline-none"
             />
           </div>
 
           {error && (
-            <p role="alert" className="text-xs font-medium text-[#8B2626] leading-relaxed">
+            <p role="alert" className="text-xs font-medium text-[#991B1B] leading-relaxed">
               {error}
             </p>
           )}
@@ -205,48 +210,58 @@ export function AuthModal({
           <button
             type="submit"
             disabled={loading}
-            className="w-full cursor-pointer rounded-sm bg-cobalt px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-cobalt-hover disabled:opacity-60 min-h-[44px]"
+            className="w-full cursor-pointer rounded-xl bg-indigo-cta px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover disabled:opacity-60 min-h-[46px]"
           >
             {loading
               ? 'Patientez…'
               : mode === 'login'
-                ? 'Connexion'
+                ? 'Se connecter'
                 : 'Créer mon compte'}
           </button>
         </form>
 
-        <p className="mt-5 text-center text-xs text-ink-muted">
-          {mode === 'login' ? (
-            <>
-              Pas encore de compte ?{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setError('');
-                }}
-                className="cursor-pointer font-medium text-cobalt hover:underline"
-              >
-                S’inscrire
-              </button>
-            </>
-          ) : (
-            <>
-              Déjà inscrit ?{' '}
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError('');
-                }}
-                className="cursor-pointer font-medium text-cobalt hover:underline"
-              >
-                Se connecter
-              </button>
-            </>
-          )}
-        </p>
+        <div className="mt-5 flex flex-col items-center gap-2 text-xs text-ink-muted">
+          <p>
+            {mode === 'login' ? (
+              <>
+                Pas encore de compte ?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('register');
+                    setError('');
+                  }}
+                  className="cursor-pointer font-semibold text-cobalt hover:underline"
+                >
+                  S’inscrire
+                </button>
+              </>
+            ) : (
+              <>
+                Déjà inscrit ?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setError('');
+                  }}
+                  className="cursor-pointer font-semibold text-cobalt hover:underline"
+                >
+                  Se connecter
+                </button>
+              </>
+            )}
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="cursor-pointer text-xs font-semibold text-ink-subtle hover:text-navy"
+          >
+            Plus tard
+          </button>
+        </div>
       </div>
     </div>
   );
 }
+

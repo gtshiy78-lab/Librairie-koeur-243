@@ -3,6 +3,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { auth } from '../firebase';
 import {
   AdminIntegrationStatus,
+  ConfirmationStatus,
   DailyReportRecord,
   InboundConfirmation,
   OrderRecord,
@@ -73,9 +74,57 @@ export function AdminDashboard({
     }
   }, []);
 
+  const syncOrdersToServer = useCallback(async () => {
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) return;
+      await fetch('/api/admin/sync-orders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          orders: orders.map((o) => ({
+            id: o.id,
+            userId: o.userId,
+            userEmail: o.userEmail,
+            userName: normalizeName(o.userName),
+            currency: o.currency,
+            subtotal: o.subtotal,
+            creditApplied: o.creditApplied,
+            amountDue: o.amountDue,
+            payerPhone: o.payerPhone,
+            ...(o.payerName ? { payerName: normalizeName(o.payerName) } : {}),
+            status: o.status,
+            expiresAtMs: o.expiresAtMs,
+            items: o.items.map((i) => ({
+              bookId: i.bookId,
+              title: i.title,
+              quantity: i.quantity,
+              unitPrice: i.unitPrice,
+            })),
+            surplusAmount: o.surplusAmount,
+            surplusChoice: o.surplusChoice,
+            refundStatus: o.refundStatus,
+            netRefundAmount: o.netRefundAmount,
+          })),
+        }),
+      });
+    } catch {
+      // Non-blocking mirror sync
+    }
+  }, [orders]);
+
   useEffect(() => {
     void fetchIntegrationStatus();
   }, [fetchIntegrationStatus]);
+
+  useEffect(() => {
+    if (orders.length > 0) {
+      void syncOrdersToServer();
+    }
+  }, [orders, syncOrdersToServer]);
 
   // Separate USD & CDF KPIs strictly (never compare or sum directly!)
   const metrics = useMemo(() => {
@@ -145,10 +194,10 @@ export function AdminDashboard({
       : '- Aucun livre vendu';
 
     const creditsLines = users
-      .filter((u) => (u.creditUsd || 0) > 0 || (u.creditCdf || 0) > 0)
+      .filter((u) => (u.creditCdf || 0) > 0 || (u.creditUsd || 0) > 0)
       .map(
         (u) =>
-          `- ${u.phone || u.email}: ${formatMoney(u.creditUsd || 0, 'USD')} | ${formatMoney(u.creditCdf || 0, 'CDF')}`,
+          `- ${u.phone || u.email}: ${formatMoney(u.creditCdf || 0, 'CDF')} | ${formatMoney(u.creditUsd || 0, 'USD')}`,
       )
       .join('\n');
 
@@ -161,11 +210,13 @@ export function AdminDashboard({
 
     const summaryText = [
       `LIBRAIRIE KŒUR — RAPPORT QUOTIDIEN (${lubDate} · 18h Lubumbashi)`,
+      `A. RESUME FINANCIER`,
+      `Ventes CDF: ${formatMoney(metrics.salesCdf, 'CDF')} | Reçu CDF: ${formatMoney(metrics.receivedCdf, 'CDF')}`,
+      `Ventes USD: ${formatMoney(metrics.salesUsd, 'USD')} | Reçu USD: ${formatMoney(metrics.receivedUsd, 'USD')}`,
       `Commandes totales: ${orders.length} (confirmées: ${metrics.confirmed.length}, attente: ${metrics.pending.length}, expirées: ${metrics.expired.length})`,
+      `B. ACTIVITE COMMERCIALE`,
       `Livres vendus: ${metrics.totalBooksSold}`,
       titlesLines,
-      `Ventes USD: ${formatMoney(metrics.salesUsd, 'USD')} | Reçu USD: ${formatMoney(metrics.receivedUsd, 'USD')}`,
-      `Ventes CDF: ${formatMoney(metrics.salesCdf, 'CDF')} | Reçu CDF: ${formatMoney(metrics.receivedCdf, 'CDF')}`,
       `Crédits clients:\n${creditsLines || '- Aucun'}`,
       `Surplus enregistrés:\n${surplusLines || '- Aucun'}`,
       `Remboursements à effectuer: ${metrics.pendingRefunds.length} | Effectués: ${metrics.completedRefunds.length}`,
@@ -217,6 +268,32 @@ export function AdminDashboard({
     }
   };
 
+  const handleManualClassify = async (
+    cnf: InboundConfirmation,
+    newStatus: Exclude<ConfirmationStatus, 'pending' | 'duplicate'>,
+    note: string,
+  ) => {
+    const token = await auth.currentUser?.getIdToken();
+    const res = await fetch('/api/admin/reconcile-confirmation', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token || ''}`,
+      },
+      body: JSON.stringify({
+        confirmationId: cnf.id,
+        newStatus,
+        note,
+      }),
+    });
+    if (res.ok) {
+      onNotify(`Confirmation ${cnf.transactionRef} classée : ${newStatus}.`);
+      void fetchIntegrationStatus();
+    } else {
+      onNotify('Impossible de mettre à jour le statut de cette confirmation.');
+    }
+  };
+
   const handleReconcileInbound = async (cnf: InboundConfirmation) => {
     const candidates = orders.filter((o) => {
       if (o.status !== 'pending_payment' && o.status !== 'needs_review') return false;
@@ -234,6 +311,10 @@ export function AdminDashboard({
       return;
     }
     const target = candidates[0];
+    if (Date.now() > target.expiresAtMs && target.status === 'pending_payment') {
+      onNotify('Commande expirée (> 20 min) : validation automatique bloquée.');
+      return;
+    }
     if (cnf.amountReceived < target.amountDue) {
       onNotify('Montant reçu inférieur au montant dû : validation automatique bloquée.');
       return;
@@ -244,13 +325,18 @@ export function AdminDashboard({
       amountReceived: cnf.amountReceived,
     });
     const token = await auth.currentUser?.getIdToken();
-    await fetch('/api/admin/ack-confirmation', {
+    await fetch('/api/admin/reconcile-confirmation', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token || ''}`,
       },
-      body: JSON.stringify({ confirmationId: cnf.id }),
+      body: JSON.stringify({
+        confirmationId: cnf.id,
+        newStatus: 'matched',
+        matchedOrderId: target.id,
+        note: `Rapprochement validé par l’admin sur la commande ${target.id}.`,
+      }),
     });
     void fetchIntegrationStatus();
   };
@@ -330,15 +416,15 @@ export function AdminDashboard({
         <div className="mt-8 space-y-8">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
             <div className="border border-line bg-surface p-5">
-              <p className="text-xs text-ink-subtle">Encaissé USD</p>
-              <p className="mt-2 font-editorial text-3xl font-semibold text-ink tabular-nums">
-                {formatMoney(metrics.receivedUsd, 'USD')}
-              </p>
-            </div>
-            <div className="border border-line bg-surface p-5">
               <p className="text-xs text-ink-subtle">Encaissé CDF</p>
               <p className="mt-2 font-editorial text-3xl font-semibold text-ink tabular-nums">
                 {formatMoney(metrics.receivedCdf, 'CDF')}
+              </p>
+            </div>
+            <div className="border border-line bg-surface p-5">
+              <p className="text-xs text-ink-subtle">Encaissé USD</p>
+              <p className="mt-2 font-editorial text-3xl font-semibold text-ink tabular-nums">
+                {formatMoney(metrics.receivedUsd, 'USD')}
               </p>
             </div>
             <div className="border border-line bg-surface p-5">
@@ -359,10 +445,10 @@ export function AdminDashboard({
             <div className="border border-line bg-surface p-5 text-sm">
               <p className="font-medium text-ink">Crédits clients disponibles</p>
               <p className="mt-2 text-ink-muted tabular-nums">
-                USD : {formatMoney(metrics.totalCreditsUsd, 'USD')}
+                CDF : {formatMoney(metrics.totalCreditsCdf, 'CDF')}
               </p>
               <p className="text-ink-muted tabular-nums">
-                CDF : {formatMoney(metrics.totalCreditsCdf, 'CDF')}
+                USD : {formatMoney(metrics.totalCreditsUsd, 'USD')}
               </p>
             </div>
             <div className="border border-line bg-surface p-5 text-sm">
@@ -516,20 +602,31 @@ export function AdminDashboard({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
               {[
-                ['Macro 1 (SMS clients)', integration?.configured.macro1ClientsWebhook],
-                ['Macro 2 (Rapport quotidien)', integration?.configured.macro2DailyReportWebhook],
-                ['Macro 4 (Confirmations URL)', integration?.configured.macro4ConfirmationsUrl],
-                ['Secret x-macrodroid-secret', integration?.configured.macrodroidSecret],
-                ['URL publique APP_PUBLIC_URL', integration?.configured.publicUrl],
+                ['Macro 1 (SMS clients)', integration?.configured.macro1ClientsWebhook, ''],
+                ['Macro 2 (Rapport quotidien)', integration?.configured.macro2DailyReportWebhook, ''],
                 [
-                  `Numéros admin (${integration?.configured.adminPhonesCount || 0})`,
-                  (integration?.configured.adminPhonesCount || 0) > 0,
+                  'Secret x-macrodroid-secret',
+                  integration?.configured.macrodroidSecret,
+                  '',
                 ],
-              ].map(([label, ok]) => (
+                [
+                  'Secret PDF DOWNLOAD_TOKEN_SECRET',
+                  integration?.configured.downloadTokenSecret,
+                  integration?.configured.downloadTokenSecret ? 'Stable après redémarrage' : 'Éphémère (à définir dans Secrets)',
+                ],
+                ['URL publique APP_PUBLIC_URL', integration?.configured.publicUrl, ''],
+                [
+                  `Numéros admin (${integration?.configured.adminPhonesCount || 0}/2)`,
+                  (integration?.configured.adminPhonesCount || 0) >= 1,
+                  (integration?.configured.adminPhonesCount || 0) === 1
+                    ? 'Configuré (ADMIN_PHONE_2 facultatif)'
+                    : '',
+                ],
+              ].map(([label, ok, detail]) => (
                 <div key={String(label)} className="border border-line bg-paper p-3.5">
                   <p className="font-medium text-ink">{label}</p>
                   <p className={`mt-1 ${ok ? 'text-cobalt' : 'text-ink-subtle'}`}>
-                    {ok ? 'Configuré' : 'À configurer dans Secrets / .env'}
+                    {detail || (ok ? 'Configuré' : 'À configurer dans Secrets')}
                   </p>
                 </div>
               ))}
@@ -543,9 +640,15 @@ export function AdminDashboard({
                 </code>
               </p>
               <p>
-                Identifiants provisoires : Macro 1 ={' '}
-                <code className="text-ink">{config.provisionalMacroIds.clientsEvents}</code> · Macro
-                2 = <code className="text-ink">{config.provisionalMacroIds.dailyReport}</code>
+                Événement rapport 18h :{' '}
+                <code className="text-ink font-medium">
+                  {integration?.dailyReportWebhookEvent || 'librairie_koeur_rapport'}
+                </code>
+              </p>
+              <p>
+                Journal durable : {integration?.storeStats?.confirmationsCount || 0} SMS ·{' '}
+                {integration?.storeStats?.processedRefsCount || 0} réf. anti-doublon ·{' '}
+                {integration?.storeStats?.auditLogsCount || 0} entrées d&apos;audit
               </p>
             </div>
           </div>
@@ -553,7 +656,7 @@ export function AdminDashboard({
           {/* Inbound confirmations */}
           <div className="border border-line bg-surface p-6 space-y-4">
             <h3 className="font-editorial text-2xl font-semibold text-ink">
-              SMS Mobile Money reçus (Macro 4)
+              SMS Mobile Money reçus (Macro 3 &amp; 4)
             </h3>
             {!integration?.inboundConfirmations.length ? (
               <p className="text-sm text-ink-muted">
@@ -564,32 +667,107 @@ export function AdminDashboard({
                 {integration.inboundConfirmations.map((cnf) => (
                   <div
                     key={cnf.id}
-                    className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    className="py-4 flex flex-col lg:flex-row lg:items-start justify-between gap-3 text-xs"
                   >
-                    <div>
+                    <div className="space-y-1 max-w-3xl">
                       <p className="font-medium text-ink tabular-nums">
                         {cnf.transactionRef} · {formatMoney(cnf.amountReceived, cnf.currency)} ·{' '}
-                        {cnf.payerName || 'Nom non extrait'}
+                        {cnf.payerName || 'NOM NON EXTRAIT'}
                         {cnf.payerPhone ? ` (${cnf.payerPhone})` : ''}
                       </p>
-                      <p className="text-ink-muted mt-0.5">{cnf.rawSms}</p>
+                      <p className="text-ink-muted">{cnf.rawSms}</p>
+                      <p className="text-[11px] text-ink-subtle">
+                        Statut :{' '}
+                        <strong className="text-ink">
+                          {cnf.reconciliationStatus || 'pending'}
+                        </strong>{' '}
+                        · Émetteur SMS :{' '}
+                        <strong className="text-ink">
+                          {cnf.senderVerified || 'missing_sender'}
+                          {cnf.senderNumber ? ` (${cnf.senderNumber})` : ''}
+                        </strong>{' '}
+                        · Format : {cnf.formatDetected}
+                      </p>
+                      {cnf.decisionReason && (
+                        <p className="text-[11px] text-ink-muted">{cnf.decisionReason}</p>
+                      )}
                     </div>
-                    {cnf.acknowledged ? (
-                      <span className="text-cobalt font-medium whitespace-nowrap">Rapproché</span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleReconcileInbound(cnf)}
-                        className="cursor-pointer rounded-sm bg-cobalt px-3.5 py-2 font-medium text-white hover:bg-cobalt-hover whitespace-nowrap"
-                      >
-                        Rapprocher
-                      </button>
-                    )}
+                    <div className="flex flex-wrap gap-2 shrink-0">
+                      {cnf.reconciliationStatus === 'matched' ? (
+                        <span className="text-cobalt font-medium whitespace-nowrap py-1.5">
+                          Rapproché &amp; validé
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleReconcileInbound(cnf)}
+                            className="cursor-pointer rounded-sm bg-cobalt px-3 py-1.5 font-medium text-white hover:bg-cobalt-hover whitespace-nowrap"
+                          >
+                            Rapprocher
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleManualClassify(
+                                cnf,
+                                'unexpected',
+                                'Classé manuellement comme transfert personnel/inattendu (hors ventes).',
+                              )
+                            }
+                            className="cursor-pointer rounded-sm border border-line px-3 py-1.5 font-medium text-ink hover:border-ink whitespace-nowrap"
+                          >
+                            Inattendu
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleManualClassify(
+                                cnf,
+                                'rejected',
+                                'Rejeté manuellement après contrôle administrateur.',
+                              )
+                            }
+                            className="cursor-pointer rounded-sm border border-line px-3 py-1.5 font-medium text-[#8B2626] hover:border-[#8B2626] whitespace-nowrap"
+                          >
+                            Rejeter
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </div>
+
+          {/* Audit Logs */}
+          {Boolean(integration?.auditLogs?.length) && (
+            <div className="border border-line bg-surface p-6 space-y-4">
+              <h3 className="font-editorial text-2xl font-semibold text-ink">
+                Historique d&apos;audit des rapprochements
+              </h3>
+              <div className="divide-y divide-line text-xs">
+                {integration!.auditLogs!.slice(0, 20).map((log) => (
+                  <div key={log.id} className="py-2.5 flex justify-between gap-4">
+                    <div>
+                      <p className="font-medium text-ink">
+                        {log.action}
+                        {log.transactionRef ? ` · ${log.transactionRef}` : ''}
+                        {log.newStatus ? ` → ${log.newStatus}` : ''}
+                      </p>
+                      <p className="text-ink-muted mt-0.5">
+                        {log.note} ({log.actor})
+                      </p>
+                    </div>
+                    <span className="text-ink-subtle tabular-nums shrink-0">
+                      {log.at.slice(11, 19)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Outbox Queue */}
           <div className="border border-line bg-surface p-6 space-y-4">
@@ -638,7 +816,8 @@ export function AdminDashboard({
                   Rapport quotidien (18 h, heure de Lubumbashi)
                 </h2>
                 <p className="text-xs text-ink-muted">
-                  Montants USD et CDF présentés séparément et transmis à Macro 2.
+                  Contrat webhook : <code>librairie_koeur_rapport</code> — montants CDF puis USD
+                  séparés, envoyés aux numéros administrateurs configurés (1 ou 2).
                 </p>
               </div>
               <button
@@ -666,7 +845,7 @@ export function AdminDashboard({
                   <div key={r.reportDate} className="py-3 flex justify-between gap-4 tabular-nums">
                     <span className="font-medium text-ink">
                       {r.reportDate} · {r.totalBooksSold} livre(s) ·{' '}
-                      {formatMoney(r.salesUsd, 'USD')} | {formatMoney(r.salesCdf, 'CDF')}
+                      {formatMoney(r.salesCdf, 'CDF')} | {formatMoney(r.salesUsd, 'USD')}
                     </span>
                     <span className="text-ink-muted">{r.dispatchStatus}</span>
                   </div>

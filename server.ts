@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import {
@@ -11,55 +12,48 @@ import {
   requireMacrodroidSecret,
 } from './server/auth';
 import {
+  ADMIN_ALLOWLIST_EMAILS,
   DEFAULT_PUBLIC_CONFIG,
   getServerConfig,
   isSafeWebhookUrl,
 } from './server/config';
+import { buildDailyReport, getLubumbashiNow } from './server/dailyReport';
 import {
   createDownloadTicket,
   generatePersonalizedPdf,
   verifyDownloadTicket,
 } from './server/pdfGenerator';
-import { normalizeDrcPhone, parseMobileMoneySms } from './server/smsParser';
+import { reconcileConfirmation } from './server/reconciliation';
+import {
+  normalizeDrcPhone,
+  normalizeName,
+  parseMobileMoneySms,
+  verifySmsSender,
+} from './server/smsParser';
+import {
+  KoeurDurableStore,
+  type ConfirmationStatus,
+  type InboundConfirmationRecord,
+  type MirroredOrder,
+  type OutboundSmsJob,
+} from './server/store';
 
 dotenv.config();
 
-const app = express();
-app.set('trust proxy', true);
-app.use(express.json({ limit: '512kb' }));
-
-// --- In-memory operational queues & logs (mirrored to Firestore by admin console when connected) ---
-interface InboundConfirmationRecord {
-  id: string;
-  payerName: string;
-  payerPhone: string | null;
-  amountReceived: number;
-  currency: 'USD' | 'CDF';
-  transactionRef: string;
-  receivedAt: string;
-  rawSms: string;
-  formatDetected: string;
-  acknowledged: boolean;
-  ingestedAt: string;
+// --- Lightweight in-memory rate limit for authenticated SMS dispatch ---
+const smsDispatchRateMap = new Map<string, number[]>();
+function isRateLimited(key: string, maxPerMinute = 10): boolean {
+  const now = Date.now();
+  const windowStart = now - 60_000;
+  const recent = (smsDispatchRateMap.get(key) || []).filter((ts) => ts >= windowStart);
+  if (recent.length >= maxPerMinute) {
+    smsDispatchRateMap.set(key, recent);
+    return true;
+  }
+  recent.push(now);
+  smsDispatchRateMap.set(key, recent);
+  return false;
 }
-
-interface OutboundSmsJob {
-  id: string;
-  target: 'clients' | 'daily_report';
-  eventType: string;
-  recipientPhones: string[];
-  payload: Record<string, unknown>;
-  status: 'sent' | 'queued' | 'failed';
-  attempts: number;
-  lastError?: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-const processedTransactionRefs = new Set<string>();
-const inboundConfirmations: InboundConfirmationRecord[] = [];
-const outboundJobs: OutboundSmsJob[] = [];
-let lastScheduledDailyReportDate = '';
 
 // --- Helpers ---
 async function dispatchWebhookWithRetry(
@@ -105,32 +99,14 @@ async function dispatchWebhookWithRetry(
   return { ok: false, attempts: maxAttempts, error: lastError };
 }
 
-function getLubumbashiTime() {
-  const now = new Date();
-  const dateFmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Lubumbashi',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  const hourFmt = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Africa/Lubumbashi',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  return {
-    date: dateFmt.format(now), // YYYY-MM-DD
-    time: hourFmt.format(now), // HH:mm
-  };
-}
-
 // --- Validation Schemas ---
+// Backward compatible with existing Macro 3 & Macro 4 payloads; senderNumber is optional/nullable.
 const MacrodroidConfirmSchema = z.object({
   payerName: z.string().max(160).optional().default(''),
   payerPhone: z.string().max(25).optional().nullable(),
-  amountReceived: z.union([z.number().positive(), z.string().min(1)]),
-  currency: z.enum(['USD', 'CDF']),
+  senderNumber: z.string().max(40).optional().nullable(),
+  amountReceived: z.union([z.number(), z.string().min(1)]),
+  currency: z.enum(['CDF', 'USD']),
   transactionRef: z.string().min(3).max(100),
   receivedAt: z.string().max(80).optional(),
   rawSms: z.string().min(3).max(1200),
@@ -146,8 +122,56 @@ const DispatchClientSmsSchema = z.object({
 
 const DailyReportSchema = z.object({
   reportDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  summaryText: z.string().min(5).max(4000),
+  summaryText: z.string().min(5).max(8000).optional(),
+  forceResend: z.boolean().optional().default(false),
   metrics: z.record(z.string(), z.unknown()).optional(),
+});
+
+const SyncOrdersSchema = z.object({
+  orders: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(128),
+        userId: z.string().min(1).max(128),
+        userEmail: z.string().max(200),
+        userName: z.string().max(140),
+        currency: z.enum(['CDF', 'USD']),
+        subtotal: z.number().nonnegative(),
+        creditApplied: z.number().nonnegative(),
+        amountDue: z.number().nonnegative(),
+        payerPhone: z.string().max(25),
+        payerName: z.string().max(140).optional(),
+        status: z.enum(['pending_payment', 'needs_review', 'confirmed', 'expired']),
+        expiresAtMs: z.number().positive(),
+        items: z.array(
+          z.object({
+            bookId: z.string().max(128),
+            title: z.string().max(200),
+            quantity: z.number().int().positive(),
+            unitPrice: z.number().nonnegative(),
+          }),
+        ),
+        surplusAmount: z.number().nonnegative().optional(),
+        surplusChoice: z.enum(['none', 'credit', 'refund']).optional(),
+        refundStatus: z.enum(['none', 'pending', 'completed']).optional(),
+        netRefundAmount: z.number().nonnegative().optional(),
+        createdAtIso: z.string().max(80).optional(),
+      }),
+    )
+    .max(500),
+});
+
+const ManualReconcileSchema = z.object({
+  confirmationId: z.string().min(1).max(128),
+  newStatus: z.enum([
+    'matched',
+    'unmatched',
+    'unexpected',
+    'rejected',
+    'manual_review',
+  ]),
+  matchedOrderId: z.string().max(128).optional().nullable(),
+  note: z.string().min(2).max(500),
 });
 
 const DownloadTicketSchema = z.object({
@@ -161,410 +185,734 @@ const DownloadTicketSchema = z.object({
   excerpt: z.string().max(2500).optional().default(''),
 });
 
-// --- Routes ---
+export function createApp(store = new KoeurDurableStore()) {
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(express.json({ limit: '512kb' }));
 
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', app: 'Librairie Kœur', timezone: 'Africa/Lubumbashi' });
-});
-
-app.get('/api/public/config', (_req: Request, res: Response) => {
-  const cfg = getServerConfig();
-  res.json({
-    ...DEFAULT_PUBLIC_CONFIG,
-    publicBaseUrl: cfg.publicBaseUrl || null,
-    confirmEndpointPath: cfg.confirmEndpointPath,
+  // Defense-in-depth: never expose private book PDFs or raw upload folders via HTTP
+  app.use(['/private_books', '/assets/aistudio'], (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Ressource inaccessible.' });
   });
-});
 
-/**
- * Exact MacroDroid confirmation webhook endpoint specified in Section 7:
- * POST /api/macrodroid/confirm
- * Protected by shared secret header "x-macrodroid-secret".
- */
-app.post(
-  '/api/macrodroid/confirm',
-  requireMacrodroidSecret,
-  (req: Request, res: Response) => {
-    const parsedBody = MacrodroidConfirmSchema.safeParse(req.body);
-    if (!parsedBody.success) {
-      res.status(400).json({
-        error: 'Charge utile MacroDroid invalide.',
-        details: parsedBody.error.flatten().fieldErrors,
-      });
-      return;
-    }
-
-    const input = parsedBody.data;
-    const rawAmount =
-      typeof input.amountReceived === 'number'
-        ? input.amountReceived
-        : Number(String(input.amountReceived).replace(/\s/g, '').replace(',', '.'));
-
-    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
-      res.status(400).json({ error: 'Montant reçu invalide.' });
-      return;
-    }
-
-    const cleanRef = input.transactionRef.replace(/[^a-zA-Z0-9_-]/g, '_');
-    if (processedTransactionRefs.has(cleanRef)) {
-      res.status(409).json({
-        status: 'duplicate',
-        error: 'Cette référence de transaction a déjà été enregistrée.',
-        transactionRef: cleanRef,
-      });
-      return;
-    }
-
-    const smsParsed = parseMobileMoneySms(input.rawSms);
-    const normalizedPhone = input.payerPhone
-      ? normalizeDrcPhone(input.payerPhone)
-      : smsParsed.payerPhone;
-
-    const record: InboundConfirmationRecord = {
-      id: `cnf_${crypto.randomBytes(6).toString('hex')}`,
-      payerName: (input.payerName || smsParsed.payerName || '').trim(),
-      payerPhone: normalizedPhone,
-      amountReceived: rawAmount,
-      currency: input.currency,
-      transactionRef: cleanRef,
-      receivedAt: input.receivedAt || new Date().toISOString(),
-      rawSms: input.rawSms.trim(),
-      formatDetected: smsParsed.formatDetected,
-      acknowledged: false,
-      ingestedAt: new Date().toISOString(),
-    };
-
-    processedTransactionRefs.add(cleanRef);
-    inboundConfirmations.unshift(record);
-    if (inboundConfirmations.length > 200) inboundConfirmations.pop();
-
-    res.status(202).json({
-      status: 'accepted',
-      message: 'Confirmation enregistrée pour rapprochement sécurisé.',
-      confirmationId: record.id,
-      transactionRef: record.transactionRef,
-      formatDetected: record.formatDetected,
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      status: 'ok',
+      app: 'Librairie Kœur',
+      timezone: 'Africa/Lubumbashi',
+      currencyOrder: ['CDF', 'USD'],
     });
-  },
-);
+  });
 
-/**
- * Dispatches Macro 1 client SMS webhook (payment instructions or 6-digit validation code).
- * Queues persistently in memory if webhook URL is unset or temporarily unavailable.
- */
-app.post(
-  '/api/macrodroid/dispatch-client-sms',
-  requireFirebaseAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const parsed = DispatchClientSmsSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Données SMS invalides.' });
-      return;
-    }
-
-    const { eventType, orderId, recipientPhone, message, metadata } = parsed.data;
+  app.get('/api/public/config', (_req: Request, res: Response) => {
     const cfg = getServerConfig();
+    res.json({
+      ...DEFAULT_PUBLIC_CONFIG,
+      publicBaseUrl: cfg.publicBaseUrl || null,
+      confirmEndpointPath: cfg.confirmEndpointPath,
+    });
+  });
 
-    // Only verified admins can dispatch validation_code_sms
-    if (eventType === 'validation_code_sms') {
-      const email = req.authUser?.email?.toLowerCase() || '';
-      if (!req.authUser?.emailVerified || email !== 'golusnmbuyitshiyombo@gmail.com') {
-        res.status(403).json({ error: 'Seule l’administration peut envoyer un code de validation.' });
+  /**
+   * MacroDroid confirmation webhook endpoint:
+   * POST /api/macrodroid/confirm
+   * Protected by shared secret header "x-macrodroid-secret".
+   * IMPORTANT: HTTP 202 Accepted explicitly means recorded for review/reconciliation,
+   * NEVER an automatic validated payment.
+   */
+  app.post(
+    '/api/macrodroid/confirm',
+    requireMacrodroidSecret,
+    (req: Request, res: Response) => {
+      const parsedBody = MacrodroidConfirmSchema.safeParse(req.body);
+      if (!parsedBody.success) {
+        store.appendAuditLog({
+          id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+          at: new Date().toISOString(),
+          actor: 'macrodroid_webhook',
+          action: 'inbound_invalid_schema',
+          newStatus: 'rejected',
+          note: 'Charge utile MacroDroid invalide (champs obligatoires manquants ou incorrects).',
+        });
+        res.status(400).json({
+          status: 'rejected',
+          paymentValidated: false,
+          error: 'Charge utile MacroDroid invalide.',
+          details: parsedBody.error.flatten().fieldErrors,
+        });
         return;
       }
-    }
 
-    const payload: Record<string, unknown> = {
-      event: eventType,
-      macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.clientsEvents,
-      orderId,
-      recipientPhone,
-      message,
-      metadata: metadata || {},
-      sentAt: new Date().toISOString(),
-    };
+      const input = parsedBody.data;
+      const rawAmount =
+        typeof input.amountReceived === 'number'
+          ? input.amountReceived
+          : Number(String(input.amountReceived).replace(/\s/g, '').replace(',', '.'));
 
-    const job: OutboundSmsJob = {
-      id: `job_${crypto.randomBytes(6).toString('hex')}`,
-      target: 'clients',
-      eventType,
-      recipientPhones: [recipientPhone],
-      payload,
-      status: 'queued',
-      attempts: 0,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
+      const cleanRef = input.transactionRef.replace(/[^a-zA-Z0-9_-]/g, '_').toUpperCase();
 
-    if (!cfg.macrodroidWebhookClientsUrl) {
-      job.lastError = 'MACRODROID_WEBHOOK_CLIENTS_URL non configurée (mis en file d’attente).';
-      outboundJobs.unshift(job);
-      res.status(202).json({
-        status: 'queued',
-        jobId: job.id,
-        message: 'SMS mis en file d’attente (URL MacroDroid clients à configurer).',
+      if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+        store.appendAuditLog({
+          id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+          at: new Date().toISOString(),
+          actor: 'macrodroid_webhook',
+          action: 'inbound_invalid_amount',
+          transactionRef: cleanRef,
+          newStatus: 'rejected',
+          note: 'Montant reçu invalide (nul, négatif ou non numérique).',
+        });
+        res.status(400).json({
+          status: 'rejected',
+          paymentValidated: false,
+          error: 'Montant reçu invalide (doit être strictement positif).',
+        });
+        return;
+      }
+
+      const isDuplicate = store.hasTransactionRef(cleanRef);
+      if (isDuplicate) {
+        store.appendAuditLog({
+          id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+          at: new Date().toISOString(),
+          actor: 'macrodroid_webhook',
+          action: 'inbound_duplicate_ref',
+          transactionRef: cleanRef,
+          newStatus: 'duplicate',
+          note: `Tentative de doublon bloquée pour la référence ${cleanRef}.`,
+        });
+        res.status(409).json({
+          status: 'duplicate',
+          paymentValidated: false,
+          error: 'Cette référence de transaction a déjà été enregistrée.',
+          transactionRef: cleanRef,
+        });
+        return;
+      }
+
+      const smsParsed = parseMobileMoneySms(input.rawSms);
+      const senderCheck = verifySmsSender(
+        input.senderNumber,
+        DEFAULT_PUBLIC_CONFIG.trustedSmsSenders,
+      );
+
+      const normalizedPhone = input.payerPhone
+        ? normalizeDrcPhone(input.payerPhone)
+        : smsParsed.payerPhone;
+
+      const rawName = (input.payerName || smsParsed.payerName || '').trim();
+      const normalizedPayerName = rawName ? normalizeName(rawName) : '';
+
+      const receivedAtIso = input.receivedAt || new Date().toISOString();
+      const parsedReceivedMs = new Date(receivedAtIso).getTime();
+      const receivedAtMs = Number.isFinite(parsedReceivedMs) ? parsedReceivedMs : Date.now();
+
+      const decision = reconcileConfirmation(
+        {
+          transactionRef: cleanRef,
+          currency: input.currency,
+          amountReceived: rawAmount,
+          payerName: normalizedPayerName,
+          payerPhone: normalizedPhone,
+          receivedAtMs,
+          rawSms: input.rawSms.trim(),
+          isMalformed: smsParsed.isMalformed,
+          parseIssues: smsParsed.parseIssues,
+          senderVerified: senderCheck.status,
+          isDuplicate: false,
+        },
+        store.getMirroredOrders(),
+      );
+
+      const record: InboundConfirmationRecord = {
+        id: `cnf_${crypto.randomBytes(6).toString('hex')}`,
+        payerName: normalizedPayerName,
+        payerPhone: normalizedPhone,
+        amountReceived: rawAmount,
+        currency: input.currency,
+        transactionRef: cleanRef,
+        receivedAt: receivedAtIso,
+        rawSms: input.rawSms.trim(),
+        senderNumber: senderCheck.normalizedSender,
+        senderVerified: senderCheck.status,
+        formatDetected: smsParsed.formatDetected,
+        reconciliationStatus: decision.status,
+        matchedOrderId: decision.matchedOrderId,
+        candidateOrderIds: decision.candidateOrderIds,
+        decisionReason: decision.reason,
+        // Never report webhook ingestion alone as a validated payment to MacroDroid
+        paymentValidated: decision.paymentValidated,
+        acknowledged: false,
+        ingestedAt: new Date().toISOString(),
+      };
+
+      store.addConfirmation(record, true);
+      store.appendAuditLog({
+        id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+        at: new Date().toISOString(),
+        actor: 'reconciliation_engine',
+        action: 'inbound_confirmation_classified',
+        confirmationId: record.id,
+        transactionRef: record.transactionRef,
+        orderId: record.matchedOrderId || undefined,
+        newStatus: record.reconciliationStatus,
+        note: `${record.decisionReason} (senderVerified=${record.senderVerified})`,
       });
-      return;
-    }
 
-    const result = await dispatchWebhookWithRetry(
-      cfg.macrodroidWebhookClientsUrl,
-      payload,
-      cfg.macrodroidWebhookSecret,
-    );
-    job.attempts = result.attempts;
-    job.status = result.ok ? 'sent' : 'failed';
-    job.lastError = result.error;
-    job.updatedAt = new Date().toISOString();
-    outboundJobs.unshift(job);
-    if (outboundJobs.length > 200) outboundJobs.pop();
-
-    res.status(result.ok ? 200 : 202).json({
-      status: job.status,
-      jobId: job.id,
-      attempts: job.attempts,
-      message: result.ok
-        ? 'SMS transmis à MacroDroid.'
-        : 'Échec temporaire : SMS conservé dans la file de réessai.',
-    });
-  },
-);
-
-/**
- * Dispatches Macro 2 daily report webhook (separate USD and CDF totals) to admin phones.
- */
-app.post(
-  '/api/macrodroid/send-daily-report',
-  requireAdminAuth,
-  async (req: AuthenticatedRequest, res: Response) => {
-    const parsed = DailyReportSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Contenu du rapport quotidien invalide.' });
-      return;
-    }
-    const cfg = getServerConfig();
-    const { reportDate, summaryText, metrics } = parsed.data;
-    const payload: Record<string, unknown> = {
-      event: 'daily_report',
-      macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.dailyReport,
-      reportDate,
-      adminPhones: cfg.adminPhones,
-      summaryText,
-      metrics: metrics || {},
-      timezone: 'Africa/Lubumbashi',
-      generatedAt: new Date().toISOString(),
-    };
-
-    const job: OutboundSmsJob = {
-      id: `rpt_${crypto.randomBytes(6).toString('hex')}`,
-      target: 'daily_report',
-      eventType: 'daily_report',
-      recipientPhones: cfg.adminPhones,
-      payload,
-      status: 'queued',
-      attempts: 0,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    if (!cfg.macrodroidWebhookDailyReportUrl) {
-      job.lastError = 'MACRODROID_WEBHOOK_DAILY_REPORT_URL non configurée.';
-      outboundJobs.unshift(job);
+      // HTTP 202 always means recorded for durable reconciliation/review, NOT payment confirmation
       res.status(202).json({
-        status: 'queued',
-        jobId: job.id,
-        message: 'Rapport généré et mis en file d’attente (URL Macro 2 à configurer).',
+        status: 'accepted',
+        message: 'Confirmation enregistrée pour rapprochement et vérification (paiement non validé automatiquement).',
+        paymentValidated: false,
+        reconciliationStatus: record.reconciliationStatus,
+        senderVerified: record.senderVerified,
+        decisionReason: record.decisionReason,
+        candidateOrderIds: record.candidateOrderIds,
+        confirmationId: record.id,
+        transactionRef: record.transactionRef,
+        formatDetected: record.formatDetected,
       });
-      return;
-    }
+    },
+  );
 
-    const result = await dispatchWebhookWithRetry(
-      cfg.macrodroidWebhookDailyReportUrl,
-      payload,
-      cfg.macrodroidWebhookSecret,
-    );
-    job.attempts = result.attempts;
-    job.status = result.ok ? 'sent' : 'failed';
-    job.lastError = result.error;
-    job.updatedAt = new Date().toISOString();
-    outboundJobs.unshift(job);
+  /**
+   * Dispatches MacroDroid client SMS webhook (payment instructions or 6-digit validation code).
+   */
+  app.post(
+    '/api/macrodroid/dispatch-client-sms',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const uid = req.authUser?.uid || 'unknown';
+      if (isRateLimited(`sms_${uid}`, 12)) {
+        res.status(429).json({ error: 'Trop de requêtes SMS en une minute. Veuillez patienter.' });
+        return;
+      }
 
-    res.status(result.ok ? 200 : 202).json({
-      status: job.status,
-      jobId: job.id,
-      attempts: job.attempts,
-      message: result.ok
-        ? 'Rapport quotidien transmis à MacroDroid.'
-        : 'Rapport conservé en file d’attente pour nouvelle tentative.',
-    });
-  },
-);
+      const parsed = DispatchClientSmsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Données SMS invalides.' });
+        return;
+      }
 
-/**
- * Admin integration status (strictly booleans — never exposes secrets or webhook URLs).
- */
-app.get(
-  '/api/admin/integration-status',
-  requireAdminAuth,
-  (_req: AuthenticatedRequest, res: Response) => {
-    const cfg = getServerConfig();
-    const lub = getLubumbashiTime();
-    res.json({
-      lubumbashiNow: `${lub.date} ${lub.time}`,
-      confirmEndpointExpected: cfg.publicBaseUrl
-        ? `${cfg.publicBaseUrl}${cfg.confirmEndpointPath}`
-        : `https://URL-PUBLIQUE-DE-L-APPLICATION${cfg.confirmEndpointPath}`,
-      configured: {
-        macro1ClientsWebhook: Boolean(cfg.macrodroidWebhookClientsUrl),
-        macro2DailyReportWebhook: Boolean(cfg.macrodroidWebhookDailyReportUrl),
-        macro4ConfirmationsUrl: Boolean(cfg.macrodroidWebhookConfirmationsUrl),
-        macrodroidSecret: Boolean(cfg.macrodroidWebhookSecret),
-        publicUrl: Boolean(cfg.publicBaseUrl),
-        adminPhonesCount: cfg.adminPhones.length,
-      },
-      provisionalMacroIds: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds,
-      inboundConfirmations: inboundConfirmations.slice(0, 50),
-      outboundJobs: outboundJobs.slice(0, 50),
-      lastScheduledDailyReportDate,
-    });
-  },
-);
+      const { eventType, orderId, recipientPhone, message, metadata } = parsed.data;
+      const cfg = getServerConfig();
 
-app.post(
-  '/api/admin/ack-confirmation',
-  requireAdminAuth,
-  (req: AuthenticatedRequest, res: Response) => {
-    const id = String(req.body?.confirmationId || '');
-    const record = inboundConfirmations.find((item) => item.id === id);
-    if (!record) {
-      res.status(404).json({ error: 'Confirmation introuvable.' });
-      return;
-    }
-    record.acknowledged = true;
-    res.json({ ok: true, id: record.id });
-  },
-);
+      // Only verified admins can dispatch validation_code_sms
+      if (eventType === 'validation_code_sms') {
+        const email = req.authUser?.email?.toLowerCase() || '';
+        if (!req.authUser?.emailVerified || !ADMIN_ALLOWLIST_EMAILS.includes(email)) {
+          res.status(403).json({ error: 'Seule l’administration peut envoyer un code de validation.' });
+          return;
+        }
+      }
 
-app.post(
-  '/api/admin/retry-outbox',
-  requireAdminAuth,
-  async (_req: AuthenticatedRequest, res: Response) => {
-    const cfg = getServerConfig();
-    let retried = 0;
-    let succeeded = 0;
-    for (const job of outboundJobs) {
-      if (job.status === 'sent') continue;
-      const url =
-        job.target === 'clients'
-          ? cfg.macrodroidWebhookClientsUrl
-          : cfg.macrodroidWebhookDailyReportUrl;
-      if (!url) continue;
-      retried++;
-      const resCall = await dispatchWebhookWithRetry(url, job.payload, cfg.macrodroidWebhookSecret, 2);
-      job.attempts += resCall.attempts;
-      job.status = resCall.ok ? 'sent' : 'failed';
-      job.lastError = resCall.error;
+      const payload: Record<string, unknown> = {
+        event: eventType,
+        macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.clientsEvents,
+        orderId,
+        recipientPhone,
+        message,
+        metadata: metadata || {},
+        sentAt: new Date().toISOString(),
+      };
+
+      const job: OutboundSmsJob = {
+        id: `job_${crypto.randomBytes(6).toString('hex')}`,
+        target: 'clients',
+        eventType,
+        recipientPhones: [recipientPhone],
+        payload,
+        status: 'queued',
+        attempts: 0,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (!cfg.macrodroidWebhookClientsUrl) {
+        job.lastError = 'MACRODROID_WEBHOOK_CLIENTS_URL non configurée (mis en file d’attente).';
+        store.addOutboundJob(job);
+        res.status(202).json({
+          status: 'queued',
+          jobId: job.id,
+          message: 'SMS mis en file d’attente (URL MacroDroid clients à configurer).',
+        });
+        return;
+      }
+
+      const result = await dispatchWebhookWithRetry(
+        cfg.macrodroidWebhookClientsUrl,
+        payload,
+        cfg.macrodroidWebhookSecret,
+      );
+      job.attempts = result.attempts;
+      job.status = result.ok ? 'sent' : 'failed';
+      job.lastError = result.error;
       job.updatedAt = new Date().toISOString();
-      if (resCall.ok) succeeded++;
-    }
-    res.json({ retried, succeeded });
-  },
-);
+      store.addOutboundJob(job);
 
-/**
- * Issues a short-lived (2-minute) HMAC download ticket for authenticated verified purchases.
- */
-app.post(
-  '/api/downloads/ticket',
-  requireFirebaseAuth,
-  (req: AuthenticatedRequest, res: Response) => {
-    const parsed = DownloadTicketSchema.safeParse(req.body);
-    if (!parsed.success || !req.authUser) {
-      res.status(400).json({ error: 'Paramètres de téléchargement invalides.' });
+      res.status(result.ok ? 200 : 202).json({
+        status: job.status,
+        jobId: job.id,
+        attempts: job.attempts,
+        message: result.ok
+          ? 'SMS transmis à MacroDroid.'
+          : 'Échec temporaire : SMS conservé dans la file de réessai.',
+      });
+    },
+  );
+
+  /**
+   * Dispatches daily 18:00 Africa/Lubumbashi report webhook to BOTH admin phones.
+   * Uses official event contract: "librairie_koeur_rapport".
+   * Deduplicates sends per reportDate unless forceResend=true.
+   */
+  app.post(
+    '/api/macrodroid/send-daily-report',
+    requireAdminAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      const parsed = DailyReportSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Contenu du rapport quotidien invalide.' });
+        return;
+      }
+
+      const cfg = getServerConfig();
+      const { reportDate, forceResend } = parsed.data;
+
+      if (!forceResend && store.hasReportBeenSent(reportDate)) {
+        res.status(409).json({
+          status: 'already_sent',
+          reportDate,
+          error: `Le rapport du ${reportDate} a déjà été transmis aux administrateurs.`,
+        });
+        return;
+      }
+
+      const built = buildDailyReport({
+        reportDate,
+        confirmations: store.getAllConfirmations(),
+        orders: store.getMirroredOrders(),
+        adminPhones: cfg.adminPhones,
+      });
+
+      const finalSmsText = parsed.data.summaryText
+        ? `${parsed.data.summaryText}\n\n${built.smsText}`
+        : built.smsText;
+
+      const payload: Record<string, unknown> = {
+        event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+        macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.dailyReport,
+        reportDate,
+        adminPhones: cfg.adminPhones,
+        smsText: parsed.data.summaryText ? finalSmsText : built.smsText,
+        smsParts: built.smsParts,
+        metrics: {
+          ...built.metrics,
+          ...(parsed.data.metrics || {}),
+        },
+        timezone: 'Africa/Lubumbashi',
+        generatedAt: new Date().toISOString(),
+      };
+
+      const job: OutboundSmsJob = {
+        id: `rpt_${crypto.randomBytes(6).toString('hex')}`,
+        target: 'daily_report',
+        eventType: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+        recipientPhones: cfg.adminPhones,
+        payload,
+        status: 'queued',
+        attempts: 0,
+        reportDate,
+        smsPartsCount: built.smsParts.length,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (!cfg.macrodroidWebhookDailyReportUrl) {
+        job.lastError = 'MACRODROID_WEBHOOK_DAILY_REPORT_URL non configurée.';
+        store.addOutboundJob(job);
+        store.saveDailyReport(
+          {
+            reportDate,
+            totalOrders: built.metrics.paidOrdersCount,
+            totalBooksSold: built.metrics.totalBooksSold,
+            salesCdf: built.metrics.totalCdfReceived,
+            salesUsd: built.metrics.totalUsdReceived,
+            receivedCdf: built.metrics.totalCdfReceived,
+            receivedUsd: built.metrics.totalUsdReceived,
+            smsText: String(payload.smsText),
+            smsParts: built.smsParts,
+            adminPhones: cfg.adminPhones,
+            dispatchStatus: 'queued',
+            createdAt: new Date().toISOString(),
+          },
+          false,
+        );
+        res.status(202).json({
+          status: 'queued',
+          jobId: job.id,
+          event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+          adminPhonesCount: cfg.adminPhones.length,
+          smsPartsCount: built.smsParts.length,
+          message: 'Rapport généré et mis en file d’attente (URL webhook rapport à configurer).',
+        });
+        return;
+      }
+
+      const result = await dispatchWebhookWithRetry(
+        cfg.macrodroidWebhookDailyReportUrl,
+        payload,
+        cfg.macrodroidWebhookSecret,
+      );
+      job.attempts = result.attempts;
+      job.status = result.ok ? 'sent' : 'failed';
+      job.lastError = result.error;
+      job.updatedAt = new Date().toISOString();
+      store.addOutboundJob(job);
+      store.saveDailyReport(
+        {
+          reportDate,
+          totalOrders: built.metrics.paidOrdersCount,
+          totalBooksSold: built.metrics.totalBooksSold,
+          salesCdf: built.metrics.totalCdfReceived,
+          salesUsd: built.metrics.totalUsdReceived,
+          receivedCdf: built.metrics.totalCdfReceived,
+          receivedUsd: built.metrics.totalUsdReceived,
+          smsText: String(payload.smsText),
+          smsParts: built.smsParts,
+          adminPhones: cfg.adminPhones,
+          dispatchStatus: job.status,
+          createdAt: new Date().toISOString(),
+        },
+        result.ok,
+      );
+
+      res.status(result.ok ? 200 : 202).json({
+        status: job.status,
+        jobId: job.id,
+        event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+        adminPhonesCount: cfg.adminPhones.length,
+        smsPartsCount: built.smsParts.length,
+        attempts: job.attempts,
+        message: result.ok
+          ? 'Rapport quotidien transmis aux administrateurs via MacroDroid.'
+          : 'Rapport conservé en file d’attente pour nouvelle tentative.',
+      });
+    },
+  );
+
+  /**
+   * Admin sync endpoint so the Starter Tier backend has an accurate mirror of active orders
+   * for deterministic reconciliation and 18:00 daily reports.
+   */
+  app.post(
+    '/api/admin/sync-orders',
+    requireAdminAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const parsed = SyncOrdersSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Format des commandes à synchroniser invalide.' });
+        return;
+      }
+      const normalized: MirroredOrder[] = parsed.data.orders.map((o) => ({
+        ...o,
+        userName: normalizeName(o.userName),
+        payerName: o.payerName ? normalizeName(o.payerName) : undefined,
+      }));
+      store.syncMirroredOrders(normalized);
+      res.json({ ok: true, syncedCount: normalized.length });
+    },
+  );
+
+  /**
+   * Admin manual reconciliation decision with immutable audit trail.
+   */
+  app.post(
+    '/api/admin/reconcile-confirmation',
+    requireAdminAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const parsed = ManualReconcileSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Décision de rapprochement invalide.' });
+        return;
+      }
+      const { confirmationId, newStatus, matchedOrderId, note } = parsed.data;
+      const existing = store.getConfirmationById(confirmationId);
+      if (!existing) {
+        res.status(404).json({ error: 'Confirmation introuvable.' });
+        return;
+      }
+
+      const previousStatus: ConfirmationStatus = existing.reconciliationStatus;
+      const updated = store.updateConfirmation(confirmationId, {
+        reconciliationStatus: newStatus,
+        matchedOrderId: newStatus === 'matched' ? matchedOrderId || existing.matchedOrderId : null,
+        decisionReason: `[Revue admin] ${note}`,
+        paymentValidated: newStatus === 'matched',
+        acknowledged: true,
+        reviewedBy: req.authUser?.email || 'admin',
+        reviewedAt: new Date().toISOString(),
+      });
+
+      store.appendAuditLog({
+        id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+        at: new Date().toISOString(),
+        actor: req.authUser?.email || 'admin',
+        action: 'manual_reconciliation_decision',
+        confirmationId,
+        transactionRef: existing.transactionRef,
+        orderId: (matchedOrderId || undefined) as string | undefined,
+        previousStatus,
+        newStatus,
+        note,
+      });
+
+      res.json({ ok: true, confirmation: updated });
+    },
+  );
+
+  /**
+   * Admin integration status (strictly booleans — never exposes secrets or webhook URLs).
+   */
+  app.get(
+    '/api/admin/integration-status',
+    requireAdminAuth,
+    (_req: AuthenticatedRequest, res: Response) => {
+      const cfg = getServerConfig();
+      const lub = getLubumbashiNow();
+      res.json({
+        lubumbashiNow: `${lub.date} ${lub.time}`,
+        confirmEndpointExpected: cfg.publicBaseUrl
+          ? `${cfg.publicBaseUrl}${cfg.confirmEndpointPath}`
+          : `https://URL-PUBLIQUE-DE-L-APPLICATION${cfg.confirmEndpointPath}`,
+        configured: {
+          macro1ClientsWebhook: Boolean(cfg.macrodroidWebhookClientsUrl),
+          macro2DailyReportWebhook: Boolean(cfg.macrodroidWebhookDailyReportUrl),
+          macrodroidSecret: Boolean(cfg.macrodroidWebhookSecret),
+          downloadTokenSecret: cfg.downloadTokenSecretConfigured,
+          publicUrl: Boolean(cfg.publicBaseUrl),
+          adminPhonesCount: cfg.adminPhones.length,
+        },
+        dailyReportWebhookEvent: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+        provisionalMacroIds: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds,
+        storeStats: store.getStats(),
+        inboundConfirmations: store.getConfirmations(100),
+        outboundJobs: store.getOutboundJobs(100),
+        dailyReports: store.getDailyReports(30),
+        auditLogs: store.getAuditLogs(100),
+        lastScheduledDailyReportDate: store.getLastScheduledDailyReportDate(),
+      });
+    },
+  );
+
+  app.post(
+    '/api/admin/ack-confirmation',
+    requireAdminAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const id = String(req.body?.confirmationId || '');
+      const updated = store.updateConfirmation(id, { acknowledged: true });
+      if (!updated) {
+        res.status(404).json({ error: 'Confirmation introuvable.' });
+        return;
+      }
+      store.appendAuditLog({
+        id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+        at: new Date().toISOString(),
+        actor: req.authUser?.email || 'admin',
+        action: 'ack_confirmation',
+        confirmationId: id,
+        transactionRef: updated.transactionRef,
+        note: 'Confirmation marquée comme traitée dans la console admin.',
+      });
+      res.json({ ok: true, id: updated.id });
+    },
+  );
+
+  app.post(
+    '/api/admin/retry-outbox',
+    requireAdminAuth,
+    async (_req: AuthenticatedRequest, res: Response) => {
+      const cfg = getServerConfig();
+      let retried = 0;
+      let succeeded = 0;
+      for (const job of store.getAllOutboundJobs()) {
+        if (job.status === 'sent') continue;
+        const url =
+          job.target === 'clients'
+            ? cfg.macrodroidWebhookClientsUrl
+            : cfg.macrodroidWebhookDailyReportUrl;
+        if (!url) continue;
+        retried++;
+        const resCall = await dispatchWebhookWithRetry(
+          url,
+          job.payload,
+          cfg.macrodroidWebhookSecret,
+          2,
+        );
+        store.updateOutboundJob(job.id, {
+          attempts: job.attempts + resCall.attempts,
+          status: resCall.ok ? 'sent' : 'failed',
+          lastError: resCall.error,
+          updatedAt: new Date().toISOString(),
+        });
+        if (resCall.ok) succeeded++;
+      }
+      res.json({ retried, succeeded });
+    },
+  );
+
+  /**
+   * Issues a short-lived (2-minute) HMAC download ticket for authenticated verified purchases.
+   */
+  app.post(
+    '/api/downloads/ticket',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const parsed = DownloadTicketSchema.safeParse(req.body);
+      if (!parsed.success || !req.authUser) {
+        res.status(400).json({ error: 'Paramètres de téléchargement invalides.' });
+        return;
+      }
+      const ticket = createDownloadTicket({
+        uid: req.authUser.uid,
+        orderId: parsed.data.orderId,
+        bookId: parsed.data.bookId,
+        title: parsed.data.title,
+        author: parsed.data.author,
+        publisher: parsed.data.publisher,
+        year: parsed.data.year,
+        synopsis: parsed.data.synopsis,
+        excerpt: parsed.data.excerpt,
+        customerName: req.authUser.name,
+        customerEmail: req.authUser.email,
+      });
+      res.json({
+        ticket,
+        downloadUrl: `/api/downloads/pdf?ticket=${encodeURIComponent(ticket)}`,
+        expiresInSeconds: 120,
+      });
+    },
+  );
+
+  /**
+   * Streams a freshly generated nominatively watermarked PDF edition.
+   * No public permanent PDF URLs are ever exposed.
+   */
+  app.get('/api/downloads/pdf', async (req: Request, res: Response) => {
+    const ticketStr = String(req.query.ticket || '');
+    const payload = verifyDownloadTicket(ticketStr);
+    if (!payload) {
+      res.status(403).json({
+        error:
+          'Lien de téléchargement expiré ou non autorisé. Veuillez relancer depuis votre commande.',
+      });
       return;
     }
-    const ticket = createDownloadTicket({
-      uid: req.authUser.uid,
-      orderId: parsed.data.orderId,
-      bookId: parsed.data.bookId,
-      title: parsed.data.title,
-      author: parsed.data.author,
-      publisher: parsed.data.publisher,
-      year: parsed.data.year,
-      synopsis: parsed.data.synopsis,
-      excerpt: parsed.data.excerpt,
-      customerName: req.authUser.name,
-      customerEmail: req.authUser.email,
-    });
-    res.json({
-      ticket,
-      downloadUrl: `/api/downloads/pdf?ticket=${encodeURIComponent(ticket)}`,
-      expiresInSeconds: 120,
-    });
-  },
-);
+    try {
+      const bytes = await generatePersonalizedPdf(payload);
+      const safeFilename = payload.title
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .toLowerCase();
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="librairie-koeur-${safeFilename}.pdf"`,
+      );
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.send(Buffer.from(bytes));
+    } catch {
+      res.status(500).json({ error: 'Impossible de générer le PDF pour le moment.' });
+    }
+  });
 
-/**
- * Streams a freshly generated nominatively watermarked PDF edition.
- * No public permanent PDF URLs are ever exposed.
- */
-app.get('/api/downloads/pdf', async (req: Request, res: Response) => {
-  const ticketStr = String(req.query.ticket || '');
-  const payload = verifyDownloadTicket(ticketStr);
-  if (!payload) {
-    res.status(403).json({
-      error: 'Lien de téléchargement expiré ou non autorisé. Veuillez relancer depuis votre commande.',
-    });
-    return;
-  }
-  try {
-    const bytes = await generatePersonalizedPdf(payload);
-    const safeFilename = payload.title
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .replace(/[^a-zA-Z0-9_-]+/g, '-')
-      .toLowerCase();
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="librairie-koeur-${safeFilename}.pdf"`);
-    res.setHeader('Cache-Control', 'no-store, private');
-    res.send(Buffer.from(bytes));
-  } catch {
-    res.status(500).json({ error: 'Impossible de générer le PDF pour le moment.' });
-  }
-});
+  return app;
+}
 
-// --- Daily 18:00 Africa/Lubumbashi scheduler hook ---
-setInterval(() => {
-  const lub = getLubumbashiTime();
-  if (lub.time === '18:00' && lastScheduledDailyReportDate !== lub.date) {
-    lastScheduledDailyReportDate = lub.date;
-    const cfg = getServerConfig();
-    const summaryText = `[Librairie Kœur — ${lub.date} 18:00 Lubumbashi]\nRapport automatique planifié. Ouvrez l'espace Administration pour publier le bilan consolidé USD/CDF vers Macro 2.`;
-    outboundJobs.unshift({
-      id: `sched_${crypto.randomBytes(5).toString('hex')}`,
-      target: 'daily_report',
-      eventType: 'scheduled_daily_report_tick',
-      recipientPhones: cfg.adminPhones,
-      payload: {
-        event: 'daily_report_tick',
+function startDailyReportScheduler(store: KoeurDurableStore) {
+  setInterval(async () => {
+    const lub = getLubumbashiNow();
+    if (lub.time === '18:00' && store.getLastScheduledDailyReportDate() !== lub.date) {
+      store.setLastScheduledDailyReportDate(lub.date);
+      const cfg = getServerConfig();
+      const built = buildDailyReport({
         reportDate: lub.date,
+        confirmations: store.getAllConfirmations(),
+        orders: store.getMirroredOrders(),
+        adminPhones: cfg.adminPhones,
+      });
+
+      const payload: Record<string, unknown> = {
+        event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
         macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.dailyReport,
-        summaryText,
-      },
-      status: 'queued',
-      attempts: 0,
-      lastError: cfg.macrodroidWebhookDailyReportUrl
-        ? 'En attente de consolidation Firestore depuis la console admin.'
-        : 'MACRODROID_WEBHOOK_DAILY_REPORT_URL non configurée.',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
-  }
-}, 30_000);
+        reportDate: lub.date,
+        adminPhones: cfg.adminPhones,
+        smsText: built.smsText,
+        smsParts: built.smsParts,
+        metrics: built.metrics,
+        timezone: 'Africa/Lubumbashi',
+        generatedAt: new Date().toISOString(),
+      };
+
+      const job: OutboundSmsJob = {
+        id: `sched_${crypto.randomBytes(5).toString('hex')}`,
+        target: 'daily_report',
+        eventType: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+        recipientPhones: cfg.adminPhones,
+        payload,
+        status: 'queued',
+        attempts: 0,
+        reportDate: lub.date,
+        smsPartsCount: built.smsParts.length,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (cfg.macrodroidWebhookDailyReportUrl && !store.hasReportBeenSent(lub.date)) {
+        const resCall = await dispatchWebhookWithRetry(
+          cfg.macrodroidWebhookDailyReportUrl,
+          payload,
+          cfg.macrodroidWebhookSecret,
+          3,
+        );
+        job.attempts = resCall.attempts;
+        job.status = resCall.ok ? 'sent' : 'failed';
+        job.lastError = resCall.error;
+        job.updatedAt = new Date().toISOString();
+        store.saveDailyReport(
+          {
+            reportDate: lub.date,
+            totalOrders: built.metrics.paidOrdersCount,
+            totalBooksSold: built.metrics.totalBooksSold,
+            salesCdf: built.metrics.totalCdfReceived,
+            salesUsd: built.metrics.totalUsdReceived,
+            receivedCdf: built.metrics.totalCdfReceived,
+            receivedUsd: built.metrics.totalUsdReceived,
+            smsText: built.smsText,
+            smsParts: built.smsParts,
+            adminPhones: cfg.adminPhones,
+            dispatchStatus: job.status,
+            createdAt: new Date().toISOString(),
+          },
+          resCall.ok,
+        );
+      } else {
+        job.lastError = cfg.macrodroidWebhookDailyReportUrl
+          ? 'Rapport déjà envoyé pour cette date.'
+          : 'MACRODROID_WEBHOOK_DAILY_REPORT_URL non configurée.';
+      }
+      store.addOutboundJob(job);
+    }
+  }, 30_000);
+}
 
 async function startServer() {
   const cfg = getServerConfig();
+  const store = new KoeurDurableStore();
+  const app = createApp(store);
   const isProd = process.env.NODE_ENV === 'production';
+
+  startDailyReportScheduler(store);
 
   if (!isProd) {
     const vite = await createViteServer({
@@ -585,7 +933,13 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Échec du démarrage serveur:', err);
-  process.exit(1);
-});
+const isMainModule = process.argv[1]
+  ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  : false;
+
+if (isMainModule) {
+  startServer().catch((err) => {
+    console.error('Échec du démarrage serveur:', err);
+    process.exit(1);
+  });
+}

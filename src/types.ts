@@ -1,11 +1,23 @@
 export type BookCategory =
+  | 'Spiritualité'
   | 'Romans'
   | 'Essais & Histoire'
   | 'Poésie'
   | 'Beaux-livres'
   | 'Jeunesse';
 
-export type PaymentCurrency = 'USD' | 'CDF';
+export type PaymentCurrency = 'CDF' | 'USD';
+
+export type ConfirmationStatus =
+  | 'pending'
+  | 'matched'
+  | 'unmatched'
+  | 'unexpected'
+  | 'rejected'
+  | 'duplicate'
+  | 'manual_review';
+
+export type SenderVerificationStatus = 'verified' | 'unverified_sender' | 'missing_sender';
 
 export type EditionType = 'Broché' | 'Relié';
 
@@ -25,11 +37,20 @@ export type JacketTheme =
   | 'burgundy'
   | 'ochre';
 
+export interface BookChapter {
+  number: number;
+  title: string;
+  page: number;
+}
+
 export interface Book {
   id: string;
   title: string;
+  originalTitle?: string;
   subtitle?: string;
   author: string;
+  translator?: string;
+  editionNote?: string;
   category: BookCategory;
   publisher: string;
   year: number;
@@ -39,6 +60,10 @@ export interface Book {
   language: string;
   priceUsd: number;
   hardcoverPriceUsd?: number;
+  isTestPrice?: boolean;
+  hasAttachedPdf?: boolean;
+  rightsNote?: string;
+  chapters?: BookChapter[];
   stockCount: number;
   featured: boolean;
   editorialTag?: string;
@@ -142,9 +167,31 @@ export interface InboundConfirmation {
   transactionRef: string;
   receivedAt: string;
   rawSms: string;
+  senderNumber?: string | null;
+  senderVerified?: SenderVerificationStatus;
   formatDetected: string;
+  reconciliationStatus?: ConfirmationStatus;
+  matchedOrderId?: string | null;
+  candidateOrderIds?: string[];
+  decisionReason?: string;
+  paymentValidated?: boolean;
   acknowledged: boolean;
   ingestedAt: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  at: string;
+  actor: string;
+  action: string;
+  confirmationId?: string;
+  transactionRef?: string;
+  orderId?: string;
+  previousStatus?: ConfirmationStatus;
+  newStatus?: ConfirmationStatus;
+  note: string;
 }
 
 export interface OutboundSmsJob {
@@ -155,6 +202,8 @@ export interface OutboundSmsJob {
   status: 'sent' | 'queued' | 'failed';
   attempts: number;
   lastError?: string;
+  reportDate?: string;
+  smsPartsCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -165,17 +214,26 @@ export interface AdminIntegrationStatus {
   configured: {
     macro1ClientsWebhook: boolean;
     macro2DailyReportWebhook: boolean;
-    macro4ConfirmationsUrl: boolean;
     macrodroidSecret: boolean;
+    downloadTokenSecret: boolean;
     publicUrl: boolean;
     adminPhonesCount: number;
   };
+  dailyReportWebhookEvent?: string;
   provisionalMacroIds: {
     clientsEvents: string;
     dailyReport: string;
   };
+  storeStats?: {
+    processedRefsCount: number;
+    confirmationsCount: number;
+    outboundJobsCount: number;
+    mirroredOrdersCount: number;
+    auditLogsCount: number;
+  };
   inboundConfirmations: InboundConfirmation[];
   outboundJobs: OutboundSmsJob[];
+  auditLogs?: AuditLogEntry[];
   lastScheduledDailyReportDate: string;
 }
 

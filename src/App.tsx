@@ -11,12 +11,30 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { ArrowRight, Heart, Plus, Search, ShoppingBag, X } from 'lucide-react';
+import {
+  ArrowRight,
+  BookOpen,
+  CheckCircle2,
+  ClipboardList,
+  Feather,
+  Heart,
+  Home,
+  Image as ImageIcon,
+  Landmark,
+  LayoutGrid,
+  Plus,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Sun,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
 import { BookCover } from './components/BookCover';
 import { BookDetailModal } from './components/BookDetailModal';
+import { BrandMark } from './components/BrandMark';
 import { CartDrawer } from './components/CartDrawer';
 import { ActivePage, Header } from './components/Header';
 import { OrdersPanel } from './components/OrdersPanel';
@@ -44,6 +62,7 @@ import {
   convertUsdToCdf,
   formatMoney,
   generateSixDigitCode,
+  normalizeName,
   sanitizeDocId,
   sha256Hex,
 } from './utils/crypto';
@@ -206,7 +225,9 @@ export default function App() {
             const initial: UserProfile = {
               uid: user.uid,
               email: user.email || 'client@librairiekoeur.cd',
-              displayName: (user.displayName || user.email?.split('@')[0] || 'Client').slice(0, 120),
+              displayName: normalizeName(
+                user.displayName || user.email?.split('@')[0] || 'Client',
+              ).slice(0, 120),
               creditUsd: 0,
               creditCdf: 0,
             };
@@ -404,14 +425,14 @@ export default function App() {
       id: orderId,
       userId: fbUser.uid,
       userEmail: fbUser.email || 'client@librairiekoeur.cd',
-      userName: (userProfile?.displayName || fbUser.displayName || 'Client').slice(0, 120),
+      userName: normalizeName(userProfile?.displayName || fbUser.displayName || 'Client').slice(0, 120),
       currency: params.currency,
       subtotal: params.subtotal,
       creditApplied: params.creditApplied,
       amountDue: params.amountDue,
       payerPhone: params.payerPhone,
       ...(params.currency === 'USD' && params.payerName
-        ? { payerName: params.payerName }
+        ? { payerName: normalizeName(params.payerName) }
         : {}),
       beneficiaryName: config.beneficiaryName,
       beneficiaryPhone: config.beneficiaryPhone,
@@ -659,59 +680,95 @@ export default function App() {
   const catalogBooks = useMemo(() => BOOKS.filter((b) => !b.featured), []);
   const isFiltered = activeFilter !== 'Tout' || searchQuery.trim().length > 0 || sortBy !== 'selection';
 
+  const getCategoryIcon = (category: ActiveFilter) => {
+    switch (category) {
+      case 'Tout':
+        return LayoutGrid;
+      case 'Spiritualité':
+        return Sparkles;
+      case 'Romans':
+        return BookOpen;
+      case 'Essais & Histoire':
+        return Landmark;
+      case 'Poésie':
+        return Feather;
+      case 'Beaux-livres':
+        return ImageIcon;
+      case 'Jeunesse':
+        return Sun;
+      case 'Favoris':
+        return Heart;
+    }
+  };
+
   const renderBookCard = (book: Book, preferJacket = false) => {
     const isFav = favorites.includes(book.id);
+    const cdfPrice = convertUsdToCdf(book.priceUsd, config.usdToCdfRate);
     return (
-      <article key={book.id} className="group flex h-full flex-col">
+      <article
+        key={book.id}
+        className="group flex h-full flex-col rounded-2xl border border-line bg-surface p-3 shadow-[0_2px_8px_rgba(11,30,120,0.04)] transition-shadow hover:shadow-[0_8px_22px_rgba(11,30,120,0.09)]"
+      >
         <button
           type="button"
           onClick={() => setSelectedBook(book)}
-          className="cursor-pointer block w-full text-left focus-visible:outline-2 focus-visible:outline-offset-4"
+          className="cursor-pointer block w-full text-left focus-visible:outline-2 focus-visible:outline-offset-4 rounded-lg"
         >
           <BookCover book={book} preferJacket={preferJacket} />
         </button>
 
-        <div className="mt-4 flex flex-1 flex-col">
-          <div className="flex items-center justify-between gap-2 text-xs text-ink-subtle">
-            <span className="truncate">{book.category} · PDF</span>
+        <div className="mt-3 flex flex-1 flex-col px-0.5">
+          <div className="flex items-center justify-between gap-2 text-[11px] text-ink-subtle">
+            <span className="truncate font-medium">
+              {book.category} · PDF
+            </span>
             <button
               type="button"
               aria-label={isFav ? `Retirer ${book.title} des favoris` : `Ajouter ${book.title} aux favoris`}
               onClick={() => handleToggleFavorite(book.id)}
-              className={`cursor-pointer p-1 transition-colors shrink-0 ${
-                isFav ? 'text-cobalt' : 'text-ink-subtle hover:text-ink'
+              className={`cursor-pointer rounded-full p-1 transition-colors shrink-0 ${
+                isFav
+                  ? 'text-indigo-cta bg-cobalt-soft'
+                  : 'text-ink-subtle hover:text-navy hover:bg-paper'
               }`}
             >
-              <Heart className="h-4 w-4" strokeWidth={1.6} fill={isFav ? 'currentColor' : 'none'} />
+              <Heart className="h-3.5 w-3.5" strokeWidth={1.8} fill={isFav ? 'currentColor' : 'none'} />
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setSelectedBook(book)}
-            className="mt-1 cursor-pointer text-left font-editorial text-[21px] font-semibold leading-[1.16] text-ink transition-colors group-hover:text-cobalt"
+            className="mt-1 cursor-pointer text-left font-editorial text-[17px] font-bold leading-[1.22] text-navy transition-colors group-hover:text-cobalt line-clamp-2"
           >
             {book.title}
           </button>
 
-          <p className="mt-1 text-sm text-ink-muted">{book.author}</p>
+          <p className="mt-0.5 text-xs text-ink-muted truncate">{book.author}</p>
 
-          <div className="mt-auto flex items-center justify-between gap-3 border-t border-line/80 pt-4">
-            <div className="tabular-nums">
-              <div className="text-[15px] font-semibold text-ink">
-                {formatMoney(book.priceUsd, 'USD')}
+          <div className="mt-auto pt-3 flex flex-col gap-2.5">
+            <div className="flex items-baseline justify-between gap-2 border-t border-line/80 pt-2.5 tabular-nums">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="text-[15px] font-extrabold text-navy">
+                  {formatMoney(cdfPrice, 'CDF')}
+                </span>
+                <span className="text-[11px] font-medium text-ink-subtle">
+                  {formatMoney(book.priceUsd, 'USD')}
+                </span>
               </div>
-              <div className="text-[11px] text-ink-subtle">
-                {formatMoney(convertUsdToCdf(book.priceUsd, config.usdToCdfRate), 'CDF')}
-              </div>
+              {book.isTestPrice && (
+                <span className="text-[10px] font-semibold text-pending shrink-0">
+                  Prix test
+                </span>
+              )}
             </div>
 
             <button
               type="button"
               onClick={() => handleAddToCart(book)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-cobalt hover:text-cobalt whitespace-nowrap shrink-0 min-h-[34px]"
+              className="w-full inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-cobalt px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-cobalt-hover whitespace-nowrap min-h-[38px] shadow-xs"
             >
-              <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              <Plus className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
               <span>Ajouter</span>
             </button>
           </div>
@@ -736,7 +793,7 @@ export default function App() {
         onSignOut={() => void handleSignOut()}
       />
 
-      <main className="flex-1">
+      <main className="flex-1 pb-16 md:pb-0">
         {activePage === 'orders' && (
           <OrdersPanel
             orders={myOrders}
@@ -765,154 +822,201 @@ export default function App() {
 
         {activePage === 'store' && (
           <>
-            {/* Hero Section */}
-            <section className="border-b border-line bg-surface">
-              <div className="mx-auto grid max-w-[1280px] grid-cols-1 lg:grid-cols-12 items-stretch gap-8 lg:gap-12 px-5 sm:px-8 py-10 sm:py-14 lg:py-16">
-                <div className="lg:col-span-5 flex flex-col justify-center">
-                  <p className="text-xs font-medium text-ink-muted tracking-[0.04em]">
-                    République démocratique du Congo · Livres numériques PDF
-                  </p>
+            {/* Hero Banner — Screen 1 reference alignment */}
+            <section className="mx-auto max-w-[1280px] px-4 sm:px-8 pt-6 sm:pt-8">
+              <div className="relative overflow-hidden rounded-2xl border border-line bg-navy shadow-[0_8px_28px_rgba(11,30,120,0.14)]">
+                <img
+                  src={STORE_MEDIA.hero}
+                  alt="Librairie Kœur — livres numériques et littérature francophone"
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 h-full w-full object-cover object-center opacity-60"
+                />
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-gradient-to-r from-[#07134e]/95 via-[#0b1e78]/82 to-[#0b1e78]/35"
+                />
 
-                  <h1 className="mt-4 font-editorial text-[clamp(2.5rem,4.4vw,3.85rem)] font-semibold leading-[1.04] tracking-[-0.02em] text-ink balance-text">
-                    Découvrez, payez par Mobile Money et lisez immédiatement.
-                  </h1>
+                <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 items-center gap-6 px-6 sm:px-10 py-9 sm:py-12">
+                  <div className="lg:col-span-7 text-white">
+                    <p className="font-tagline italic text-lg sm:text-xl text-[#fde047] tracking-wide">
+                      Lire · Apprendre · Réussir
+                    </p>
 
-                  <p className="mt-5 max-w-[46ch] text-[15px] sm:text-base leading-[1.68] text-ink-muted">
-                    Romans, essais, poésie et beaux-livres au format PDF nominatif. Paiement
-                    sécurisé en USD ou CDF, code de validation à 6 chiffres et téléchargement
-                    protégé depuis votre espace client.
-                  </p>
+                    <h1 className="mt-2 font-editorial text-[clamp(1.95rem,4vw,3.15rem)] font-extrabold leading-[1.08] tracking-[-0.02em] text-white balance-text">
+                      Découvrez notre collection
+                    </h1>
 
-                  <div className="mt-8 flex flex-wrap items-center gap-3">
+                    <p className="mt-3 max-w-[48ch] text-sm sm:text-[15px] leading-[1.6] text-white/90">
+                      Livres numériques PDF en République démocratique du Congo. Payez par Mobile
+                      Money en CDF ou USD, recevez votre code à 6 chiffres et téléchargez en toute
+                      sécurité.
+                    </p>
+
+                    <div className="mt-6 flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          document
+                            .getElementById('catalogue-section')
+                            ?.scrollIntoView({ behavior: 'smooth' })
+                        }
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover whitespace-nowrap min-h-[44px] shadow-md border border-white/15"
+                      >
+                        <span>Explorer le catalogue</span>
+                        <ArrowRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setCartOpen(true)}
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-white/15 backdrop-blur-xs border border-white/30 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-white/25 whitespace-nowrap min-h-[44px]"
+                      >
+                        <ShoppingBag className="h-4 w-4" strokeWidth={1.9} aria-hidden="true" />
+                        <span>Panier ({cartCount})</span>
+                      </button>
+
+                      <PWAInstallButton />
+                    </div>
+                  </div>
+
+                  {/* Right reassurance card echoing mockup header card */}
+                  <div className="lg:col-span-5 lg:justify-self-end w-full lg:max-w-[330px]">
+                    <div className="rounded-2xl bg-[#271570]/90 backdrop-blur-xs border border-white/20 p-5 text-white shadow-lg">
+                      <p className="text-xs font-bold tracking-wide text-[#fde047] uppercase mb-3">
+                        Votre librairie numérique en RDC
+                      </p>
+                      <ul className="space-y-2.5 text-xs sm:text-[13px] font-medium text-white/95">
+                        <li className="flex items-center gap-2.5">
+                          <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
+                          <span>Paiement Mobile Money (CDF &amp; USD)</span>
+                        </li>
+                        <li className="flex items-center gap-2.5">
+                          <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
+                          <span>Confirmation par SMS</span>
+                        </li>
+                        <li className="flex items-center gap-2.5">
+                          <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
+                          <span>Téléchargement PDF protégé</span>
+                        </li>
+                        <li className="flex items-center gap-2.5">
+                          <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
+                          <span>Rapports quotidiens automatiques</span>
+                        </li>
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Category Quick-Filter Icon Tiles (Screen 1 reference) */}
+            <section
+              aria-label="Catégories du catalogue"
+              className="mx-auto max-w-[1280px] px-4 sm:px-8 pt-6"
+            >
+              <div className="flex gap-2.5 overflow-x-auto pb-2">
+                {([...CATEGORIES, 'Favoris'] as ActiveFilter[]).map((cat) => {
+                  const Icon = getCategoryIcon(cat);
+                  const active = activeFilter === cat;
+                  const label = cat === 'Favoris' ? `Favoris (${favorites.length})` : cat;
+                  return (
                     <button
+                      key={cat}
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setActiveFilter(cat);
                         document
                           .getElementById('catalogue-section')
-                          ?.scrollIntoView({ behavior: 'smooth' })
-                      }
-                      className="inline-flex cursor-pointer items-center gap-2 rounded-sm bg-ink px-6 py-3 text-sm font-medium text-white transition-colors hover:bg-cobalt whitespace-nowrap min-h-[44px]"
+                          ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }}
+                      className={`group shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2.5 min-w-[92px] transition-colors ${
+                        active
+                          ? 'border-navy bg-navy text-white shadow-sm'
+                          : 'border-line bg-surface text-navy hover:border-cobalt-border hover:bg-cobalt-soft/60'
+                      }`}
                     >
-                      <span>Explorer le catalogue</span>
-                      <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                      <span
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                          active
+                            ? 'bg-white/15 text-white'
+                            : 'bg-cobalt-soft text-cobalt group-hover:bg-cobalt group-hover:text-white'
+                        }`}
+                      >
+                        <Icon
+                          className="h-4 w-4"
+                          strokeWidth={1.9}
+                          fill={cat === 'Favoris' && active ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        />
+                      </span>
+                      <span className="text-[11px] font-semibold leading-tight whitespace-nowrap">
+                        {label}
+                      </span>
                     </button>
-
-                    <button
-                      type="button"
-                      disabled={cartCount === 0}
-                      onClick={() => setCartOpen(true)}
-                      className="inline-flex cursor-pointer items-center gap-2 rounded-sm border border-line bg-surface px-5 py-3 text-sm font-medium text-ink transition-colors hover:border-cobalt disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap min-h-[44px]"
-                    >
-                      <ShoppingBag className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                      <span>Acheter ({cartCount})</span>
-                    </button>
-
-                    <PWAInstallButton />
-                  </div>
-                </div>
-
-                <div className="lg:col-span-7">
-                  <div className="relative aspect-[16/10] lg:aspect-auto lg:h-full lg:min-h-[420px] w-full overflow-hidden border border-line bg-mat">
-                    <img
-                      src={STORE_MEDIA.hero}
-                      alt="Librairie Kœur — livres numériques et littérature francophone"
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-                </div>
+                  );
+                })}
               </div>
             </section>
 
             {/* Catalog Section */}
             <section
               id="catalogue-section"
-              className="mx-auto max-w-[1280px] px-5 sm:px-8 py-14 sm:py-20 scroll-mt-16"
+              className="mx-auto max-w-[1280px] px-4 sm:px-8 py-8 sm:py-12 scroll-mt-16"
             >
-              <div className="flex flex-col gap-5 border-b border-line pb-6">
-                <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-                  <div>
-                    <h2 className="font-editorial text-3xl sm:text-4xl font-semibold text-ink">
-                      Catalogue numérique PDF
-                    </h2>
-                    <p className="mt-1.5 text-sm text-ink-muted tabular-nums">
-                      {filteredBooks.length} ouvrage(s) · Prix affichés en USD et CDF
-                    </p>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                    <div className="relative min-w-[230px]">
-                      <Search
-                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle"
-                        strokeWidth={1.75}
-                        aria-hidden="true"
-                      />
-                      <input
-                        type="search"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Rechercher un titre, auteur..."
-                        className="w-full rounded-sm border border-line bg-surface pl-9 pr-8 py-2 text-sm text-ink focus:border-cobalt focus:outline-none min-h-[40px]"
-                      />
-                      {searchQuery && (
-                        <button
-                          type="button"
-                          aria-label="Effacer la recherche"
-                          onClick={() => setSearchQuery('')}
-                          className="cursor-pointer absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-subtle hover:text-ink"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    <select
-                      aria-label="Trier le catalogue"
-                      value={sortBy}
-                      onChange={(e) => setSortBy(e.target.value as SortOption)}
-                      className="cursor-pointer rounded-sm border border-line bg-surface px-3.5 py-2 text-sm text-ink focus:border-cobalt focus:outline-none min-h-[40px]"
-                    >
-                      <option value="selection">Trier : Sélection</option>
-                      <option value="price_asc">Prix croissant</option>
-                      <option value="price_desc">Prix décroissant</option>
-                      <option value="newest">Plus récents</option>
-                    </select>
-                  </div>
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-line">
+                <div>
+                  <h2 className="font-editorial text-2xl sm:text-3xl font-bold text-navy">
+                    Catalogue numérique PDF
+                  </h2>
+                  <p className="mt-0.5 text-xs sm:text-sm text-ink-muted tabular-nums">
+                    {filteredBooks.length} ouvrage(s) · Prix affichés en CDF puis en USD
+                  </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {CATEGORIES.map((category) => (
-                    <button
-                      key={category}
-                      type="button"
-                      onClick={() => setActiveFilter(category)}
-                      className={`cursor-pointer rounded-sm px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap min-h-[36px] ${
-                        activeFilter === category
-                          ? 'bg-ink text-white'
-                          : 'border border-line bg-surface text-ink-muted hover:text-ink'
-                      }`}
-                    >
-                      {category}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setActiveFilter('Favoris')}
-                    className={`cursor-pointer rounded-sm px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap min-h-[36px] tabular-nums ${
-                      activeFilter === 'Favoris'
-                        ? 'bg-cobalt text-white'
-                        : 'border border-line bg-surface text-ink-muted hover:text-ink'
-                    }`}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="relative min-w-[230px]">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle"
+                      strokeWidth={1.85}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Rechercher un livre, auteur..."
+                      className="w-full rounded-xl border border-line bg-surface pl-9 pr-8 py-2 text-sm text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none min-h-[42px] shadow-xs"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        aria-label="Effacer la recherche"
+                        onClick={() => setSearchQuery('')}
+                        className="cursor-pointer absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-subtle hover:text-navy"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    aria-label="Trier le catalogue"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as SortOption)}
+                    className="cursor-pointer rounded-xl border border-line bg-surface px-3.5 py-2 text-sm font-medium text-navy focus:border-cobalt focus:outline-none min-h-[42px] shadow-xs"
                   >
-                    Favoris ({favorites.length})
-                  </button>
+                    <option value="selection">Trier : Sélection</option>
+                    <option value="price_asc">Prix croissant</option>
+                    <option value="price_desc">Prix décroissant</option>
+                    <option value="newest">Plus récents</option>
+                  </select>
                 </div>
               </div>
 
               {isFiltered ? (
                 filteredBooks.length === 0 ? (
-                  <div className="py-20 text-center">
-                    <p className="font-editorial text-2xl font-semibold text-ink">
+                  <div className="mt-8 rounded-2xl border border-line bg-surface px-6 py-16 text-center shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
+                    <p className="font-editorial text-2xl font-bold text-navy">
                       Aucun résultat trouvé
                     </p>
                     <button
@@ -922,38 +1026,42 @@ export default function App() {
                         setSearchQuery('');
                         setSortBy('selection');
                       }}
-                      className="mt-4 cursor-pointer rounded-sm border border-line bg-surface px-5 py-2.5 text-sm font-medium text-ink hover:border-ink"
+                      className="mt-4 cursor-pointer rounded-xl bg-cobalt px-5 py-2.5 text-sm font-semibold text-white hover:bg-cobalt-hover"
                     >
                       Réinitialiser les filtres
                     </button>
                   </div>
                 ) : (
-                  <div className="mt-10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-12">
+                  <div className="mt-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                     {filteredBooks.map((book) => renderBookCard(book))}
                   </div>
                 )
               ) : (
-                <div className="space-y-16">
-                  <div className="pt-10">
-                    <div className="mb-7 flex items-baseline justify-between gap-4">
-                      <h3 className="font-editorial text-2xl sm:text-[28px] font-semibold text-ink">
-                        Sélection du moment
+                <div className="space-y-12">
+                  <div className="pt-7">
+                    <div className="mb-5 flex items-baseline justify-between gap-4">
+                      <h3 className="font-editorial text-xl sm:text-2xl font-bold text-navy">
+                        Nos livres populaires
                       </h3>
-                      <span className="text-xs text-ink-subtle">Éditions PDF illustrées</span>
+                      <span className="text-xs font-medium text-ink-subtle">
+                        Éditions PDF officielles &amp; sélection
+                      </span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-12">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                       {featuredBooks.map((book) => renderBookCard(book))}
                     </div>
                   </div>
 
-                  <div className="border-t border-line pt-14">
-                    <div className="mb-7 flex items-baseline justify-between gap-4">
-                      <h3 className="font-editorial text-2xl sm:text-[28px] font-semibold text-ink">
+                  <div className="border-t border-line pt-10">
+                    <div className="mb-5 flex items-baseline justify-between gap-4">
+                      <h3 className="font-editorial text-xl sm:text-2xl font-bold text-navy">
                         Autres titres numériques
                       </h3>
-                      <span className="text-xs text-ink-subtle">Romans, essais, poésie & jeunesse</span>
+                      <span className="text-xs font-medium text-ink-subtle">
+                        Romans, essais, poésie &amp; jeunesse
+                      </span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-12">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
                       {catalogBooks.map((book) => renderBookCard(book, true))}
                     </div>
                   </div>
@@ -965,39 +1073,100 @@ export default function App() {
       </main>
 
       <footer className="border-t border-line bg-surface">
-        <div className="mx-auto max-w-[1280px] px-5 sm:px-8 py-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-ink-subtle">
-          <div>
-            <span className="font-editorial text-xl font-semibold text-ink">Librairie Kœur</span>
-            <p className="mt-1">
-              Vente sécurisée de livres numériques PDF en République démocratique du Congo.
-            </p>
+        <div className="h-1 w-full bg-gradient-to-r from-navy via-indigo-cta to-cobalt" aria-hidden="true" />
+        <div className="mx-auto max-w-[1280px] px-5 sm:px-8 py-9 flex flex-col md:flex-row md:items-center justify-between gap-6 text-xs text-ink-subtle">
+          <div className="flex items-start gap-3">
+            <BrandMark className="h-9 w-9 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-editorial text-lg font-extrabold text-navy block leading-tight">
+                Librairie Kœur
+              </span>
+              <p className="font-tagline italic text-sm text-indigo-cta mt-0.5">
+                Librairie Kœur… Votre savoir, notre priorité !
+              </p>
+              <p className="mt-1 text-[11px] text-ink-subtle">
+                Vente sécurisée de livres numériques PDF en RDC · Créé par G-TSHIY Group
+              </p>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-5">
+
+          <div className="flex flex-wrap items-center gap-5 font-medium">
             <button
               type="button"
               onClick={() => setActivePage('store')}
-              className="cursor-pointer hover:text-ink"
+              className="cursor-pointer hover:text-navy transition-colors"
             >
               Catalogue
             </button>
             <button
               type="button"
               onClick={() => (fbUser ? setActivePage('orders') : setAuthOpen(true))}
-              className="cursor-pointer hover:text-ink"
+              className="cursor-pointer hover:text-navy transition-colors"
             >
               Mes commandes
             </button>
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="cursor-pointer hover:text-ink"
+              className="cursor-pointer hover:text-navy transition-colors"
             >
-              Consulter mon panier ({cartCount})
+              Panier ({cartCount})
             </button>
-            <span>© {new Date().getFullYear()} Librairie Kœur</span>
+            <span className="text-ink-subtle">© {new Date().getFullYear()} Librairie Kœur</span>
           </div>
         </div>
       </footer>
+
+      {/* Compact mobile bottom navigation bar (56px height, 3 functional destinations) */}
+      <nav
+        aria-label="Navigation rapide mobile"
+        className="md:hidden fixed inset-x-0 bottom-0 z-40 h-14 border-t border-line bg-surface/95 backdrop-blur-xs grid grid-cols-3 shadow-[0_-4px_14px_rgba(11,30,120,0.06)]"
+      >
+        <button
+          type="button"
+          onClick={() => setActivePage('store')}
+          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            activePage === 'store' ? 'text-cobalt' : 'text-ink-subtle hover:text-navy'
+          }`}
+        >
+          <Home className="h-4.5 w-4.5" strokeWidth={activePage === 'store' ? 2.2 : 1.8} aria-hidden="true" />
+          <span>Accueil</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!fbUser) {
+              setAuthReason('Connectez-vous pour consulter vos commandes.');
+              setAuthOpen(true);
+              return;
+            }
+            setActivePage('orders');
+          }}
+          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+            activePage === 'orders' ? 'text-cobalt' : 'text-ink-subtle hover:text-navy'
+          }`}
+        >
+          <ClipboardList className="h-4.5 w-4.5" strokeWidth={activePage === 'orders' ? 2.2 : 1.8} aria-hidden="true" />
+          <span>Commandes</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCartOpen(true)}
+          className="cursor-pointer relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-ink-subtle hover:text-navy transition-colors"
+        >
+          <span className="relative inline-flex">
+            <ShoppingBag className="h-4.5 w-4.5" strokeWidth={1.8} aria-hidden="true" />
+            {cartCount > 0 && (
+              <span className="absolute -top-1.5 -right-2 inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-indigo-cta px-1 text-[10px] font-bold text-white tabular-nums">
+                {cartCount}
+              </span>
+            )}
+          </span>
+          <span>Panier</span>
+        </button>
+      </nav>
 
       <BookDetailModal
         book={selectedBook}
@@ -1040,7 +1209,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="animate-toast-enter fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-sm bg-ink px-4 py-2.5 text-xs font-medium text-white shadow-lg whitespace-nowrap"
+          className="animate-toast-enter fixed bottom-20 md:bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-navy px-4 py-2.5 text-xs font-semibold text-white shadow-lg whitespace-nowrap"
         >
           {toastMessage}
         </div>

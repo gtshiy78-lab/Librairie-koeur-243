@@ -1,5 +1,12 @@
-import { CheckCircle2, Clock, Download, KeyRound } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Download,
+  KeyRound,
+  Wallet,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { auth } from '../firebase';
 import { Book, OrderRecord, SurplusChoice, UserProfile } from '../types';
 import { formatMoney, formatRemainingTime, sha256Hex } from '../utils/crypto';
@@ -14,11 +21,13 @@ interface OrdersPanelProps {
   onNotify: (msg: string) => void;
 }
 
+type OrderFilter = 'all' | 'pending' | 'confirmed' | 'expired';
+
 const STATUS_LABELS: Record<OrderRecord['status'], string> = {
-  pending_payment: 'En attente de paiement',
-  needs_review: 'Vérification manuelle en cours',
-  confirmed: 'Paiement confirmé',
-  expired: 'Session expirée',
+  pending_payment: 'En attente',
+  needs_review: 'Vérification',
+  confirmed: 'Confirmée',
+  expired: 'Expirée',
 };
 
 export function OrdersPanel({
@@ -33,12 +42,27 @@ export function OrdersPanel({
   const [codeInputs, setCodeInputs] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<OrderFilter>('all');
   const [nowMs, setNowMs] = useState(Date.now());
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter((order) => {
+      const visuallyExpired =
+        order.status === 'pending_payment' && order.expiresAtMs - nowMs <= 0;
+      if (filter === 'all') return true;
+      if (filter === 'confirmed') return order.status === 'confirmed';
+      if (filter === 'expired') return order.status === 'expired' || visuallyExpired;
+      return (
+        (order.status === 'pending_payment' && !visuallyExpired) ||
+        order.status === 'needs_review'
+      );
+    });
+  }, [orders, filter, nowMs]);
 
   const handleSubmitCode = async (order: OrderRecord) => {
     const code = (codeInputs[order.id] || '').replace(/\D/g, '');
@@ -116,90 +140,142 @@ export function OrdersPanel({
     }
   };
 
+  const filterTabs: Array<{ id: OrderFilter; label: string }> = [
+    { id: 'all', label: 'Toutes' },
+    { id: 'pending', label: 'En attente' },
+    { id: 'confirmed', label: 'Confirmées' },
+    { id: 'expired', label: 'Expirées' },
+  ];
+
   return (
-    <section className="mx-auto max-w-[1100px] px-5 sm:px-8 py-12 sm:py-16">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-line pb-6">
+    <section className="mx-auto max-w-[1100px] px-5 sm:px-8 py-10 sm:py-14">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-5 pb-6 border-b border-line">
         <div>
-          <h1 className="font-editorial text-4xl font-semibold text-ink">
-            Mes commandes & bibliothèque PDF
+          <h1 className="font-editorial text-3xl sm:text-4xl font-bold text-navy">
+            Mes commandes
           </h1>
           <p className="mt-1.5 text-sm text-ink-muted">
-            Suivez vos paiements Mobile Money, saisissez votre code à 6 chiffres et téléchargez vos
-            ouvrages nominatifs.
+            Suivez vos paiements Mobile Money, validez votre code à 6 chiffres et téléchargez vos
+            PDF nominatifs.
           </p>
         </div>
 
-        <div className="flex gap-6 text-right tabular-nums">
-          <div>
-            <p className="text-xs text-ink-subtle">Crédit USD</p>
-            <p className="text-lg font-semibold text-ink">
-              {formatMoney(profile?.creditUsd || 0, 'USD')}
+        {/* Credits summary cards — CDF first */}
+        <div className="flex gap-3 tabular-nums">
+          <div className="rounded-xl border border-success-border bg-success-soft px-4 py-2.5 min-w-[128px]">
+            <p className="flex items-center gap-1.5 text-[11px] font-semibold text-success">
+              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Crédit CDF</span>
+            </p>
+            <p className="mt-0.5 text-base font-extrabold text-navy">
+              {formatMoney(profile?.creditCdf || 0, 'CDF')}
             </p>
           </div>
-          <div>
-            <p className="text-xs text-ink-subtle">Crédit CDF</p>
-            <p className="text-lg font-semibold text-ink">
-              {formatMoney(profile?.creditCdf || 0, 'CDF')}
+          <div className="rounded-xl border border-cobalt-border bg-cobalt-soft px-4 py-2.5 min-w-[116px]">
+            <p className="flex items-center gap-1.5 text-[11px] font-semibold text-cobalt">
+              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Crédit USD</span>
+            </p>
+            <p className="mt-0.5 text-base font-extrabold text-navy">
+              {formatMoney(profile?.creditUsd || 0, 'USD')}
             </p>
           </div>
         </div>
       </div>
 
-      {orders.length === 0 ? (
-        <div className="py-20 text-center border-b border-line">
-          <p className="font-editorial text-2xl font-semibold text-ink">
-            Aucune commande pour le moment
+      {/* Filter tabs matching Screen 10 */}
+      <div className="mt-6 flex flex-wrap items-center gap-2">
+        {filterTabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setFilter(tab.id)}
+            className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[36px] ${
+              filter === tab.id
+                ? 'bg-navy text-white shadow-xs'
+                : 'border border-line bg-surface text-ink-muted hover:text-navy'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {filteredOrders.length === 0 ? (
+        <div className="mt-8 rounded-2xl border border-line bg-surface px-6 py-16 text-center shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
+          <p className="font-editorial text-2xl font-bold text-navy">
+            {orders.length === 0
+              ? 'Aucune commande pour le moment'
+              : 'Aucune commande dans cet onglet'}
           </p>
           <p className="mt-2 text-sm text-ink-muted">
-            Vos achats numériques apparaîtront ici dès la validation de votre panier.
+            {orders.length === 0
+              ? 'Vos achats numériques apparaîtront ici dès la validation de votre panier.'
+              : 'Changez de filtre pour consulter vos autres commandes.'}
           </p>
         </div>
       ) : (
-        <div className="mt-8 space-y-6">
-          {orders.map((order) => {
+        <div className="mt-6 space-y-4">
+          {filteredOrders.map((order) => {
             const remainingMs = order.expiresAtMs - nowMs;
             const visuallyExpired =
               order.status === 'pending_payment' && remainingMs <= 0;
 
+            const statusKey = visuallyExpired ? 'expired' : order.status;
+            const badgeClass =
+              statusKey === 'confirmed'
+                ? 'bg-success-soft text-success border-success-border'
+                : statusKey === 'pending_payment'
+                  ? 'bg-pending-soft text-pending border-[#f2c97d]'
+                  : statusKey === 'needs_review'
+                    ? 'bg-cobalt-soft text-cobalt border-cobalt-border'
+                    : 'bg-mat text-ink-muted border-line';
+
             return (
               <article
                 key={order.id}
-                className="border border-line bg-surface p-6 space-y-5"
+                className="rounded-2xl border border-line bg-surface p-5 sm:p-6 space-y-4 shadow-[0_2px_10px_rgba(11,30,120,0.05)]"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-line pb-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-ink-subtle tabular-nums">
-                      <span className="font-semibold text-ink">{order.id}</span>
+                      <span className="font-bold text-navy">#{order.id}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{order.currency}</span>
+                      <span className="font-medium text-ink-muted">{order.currency}</span>
                       <span aria-hidden="true">·</span>
                       <span>{order.payerPhone}</span>
                       {order.payerName && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span>{order.payerName}</span>
+                          <span className="font-medium text-ink">{order.payerName}</span>
                         </>
                       )}
                     </div>
-                    <p
-                      className={`mt-1.5 text-sm font-medium ${
-                        order.status === 'confirmed'
-                          ? 'text-cobalt'
-                          : visuallyExpired || order.status === 'expired'
-                            ? 'text-[#8B2626]'
-                            : 'text-ink'
-                      }`}
-                    >
-                      {visuallyExpired ? 'Session expirée' : STATUS_LABELS[order.status]}
-                    </p>
+
+                    <div className="mt-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold ${badgeClass}`}
+                      >
+                        {statusKey === 'confirmed' && (
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {statusKey === 'pending_payment' && (
+                          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {(statusKey === 'needs_review' || statusKey === 'expired') && (
+                          <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{STATUS_LABELS[statusKey]}</span>
+                      </span>
+                    </div>
                   </div>
 
                   <div className="text-left sm:text-right tabular-nums">
-                    <p className="text-lg font-semibold text-ink">
+                    <p className="text-xl font-extrabold text-navy">
                       {formatMoney(order.amountDue, order.currency)}
                     </p>
                     {order.creditApplied > 0 && (
-                      <p className="text-xs text-ink-subtle">
+                      <p className="text-xs text-success font-medium">
                         Crédit appliqué : {formatMoney(order.creditApplied, order.currency)}
                       </p>
                     )}
@@ -211,13 +287,13 @@ export function OrdersPanel({
                   {order.items.map((item) => (
                     <li
                       key={`${order.id}-${item.bookId}`}
-                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl bg-paper px-3.5 py-2.5 text-sm"
                     >
-                      <div>
-                        <span className="font-medium text-ink">{item.title}</span>
-                        <span className="text-ink-muted">
+                      <div className="min-w-0">
+                        <span className="font-bold text-navy">{item.title}</span>
+                        <span className="text-ink-muted text-xs">
                           {' '}
-                          · {item.author} × {item.quantity}
+                          · {item.author} × {item.quantity} (PDF)
                         </span>
                       </div>
 
@@ -226,7 +302,7 @@ export function OrdersPanel({
                           type="button"
                           disabled={busyId === `${order.id}-${item.bookId}`}
                           onClick={() => handleDownloadPdf(order, item.bookId)}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm bg-cobalt px-3.5 py-2 text-xs font-medium text-white hover:bg-cobalt-hover transition-colors whitespace-nowrap self-start sm:self-auto"
+                          className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-cta px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-cta-hover transition-colors whitespace-nowrap self-start sm:self-auto shadow-xs min-h-[36px]"
                         >
                           <Download className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>
@@ -236,7 +312,7 @@ export function OrdersPanel({
                           </span>
                         </button>
                       ) : (
-                        <span className="text-xs text-ink-subtle tabular-nums">
+                        <span className="text-xs font-semibold text-ink-muted tabular-nums shrink-0">
                           {formatMoney(item.unitPrice * item.quantity, order.currency)}
                         </span>
                       )}
@@ -246,42 +322,47 @@ export function OrdersPanel({
 
                 {/* Pending countdown */}
                 {order.status === 'pending_payment' && !visuallyExpired && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4 text-xs text-ink-muted">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cobalt-border bg-cobalt-soft/60 px-4 py-3 text-xs text-ink-muted">
                     <div className="flex items-center gap-2">
-                      <Clock className="h-4 w-4 text-cobalt" aria-hidden="true" />
+                      <Clock className="h-4 w-4 text-cobalt shrink-0" aria-hidden="true" />
                       <span>
-                        Envoyez <strong className="text-ink tabular-nums">{formatMoney(order.amountDue, order.currency)}</strong> au{' '}
-                        <strong className="text-ink tabular-nums">{order.beneficiaryPhone}</strong> ({order.beneficiaryName}).
+                        Envoyez{' '}
+                        <strong className="text-navy tabular-nums">
+                          {formatMoney(order.amountDue, order.currency)}
+                        </strong>{' '}
+                        via Airtel Money au{' '}
+                        <strong className="text-navy tabular-nums">{order.beneficiaryPhone}</strong>{' '}
+                        ({order.beneficiaryName}).
                       </span>
                     </div>
-                    <span className="font-semibold text-cobalt tabular-nums">
+                    <span className="font-bold text-navy tabular-nums">
                       Temps restant : {formatRemainingTime(remainingMs)}
                     </span>
                   </div>
                 )}
 
                 {visuallyExpired && order.status === 'pending_payment' && (
-                  <div className="border-t border-line pt-4 flex items-center justify-between gap-3 text-xs">
-                    <span className="text-[#8B2626]">
+                  <div className="border-t border-line pt-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span className="font-medium text-[#b91c1c]">
                       Délai de 20 minutes écoulé sans confirmation.
                     </span>
                     <button
                       type="button"
                       onClick={() => onExpireOrder(order.id)}
-                      className="cursor-pointer font-medium text-ink underline"
+                      className="cursor-pointer font-semibold text-navy underline"
                     >
                       Marquer comme expirée
                     </button>
                   </div>
                 )}
 
-                {/* 6-digit single-use validation code entry */}
+                {/* 6-digit single-use validation code entry (Screen 7/8 style) */}
                 {order.status === 'confirmed' && !order.codeValidated && (
-                  <div className="border-t border-line pt-4 space-y-3">
-                    <div className="flex items-center gap-2 text-xs font-medium text-ink">
-                      <KeyRound className="h-4 w-4 text-cobalt" aria-hidden="true" />
+                  <div className="rounded-xl border border-success-border bg-success-soft/70 p-4 space-y-3">
+                    <div className="flex items-center gap-2 text-xs font-bold text-navy">
+                      <KeyRound className="h-4 w-4 text-success shrink-0" aria-hidden="true" />
                       <span>
-                        Saisissez le code de validation à 6 chiffres reçu par SMS pour débloquer
+                        Saisissez votre code de validation à 6 chiffres reçu par SMS pour débloquer
                         vos PDF
                       </span>
                     </div>
@@ -298,41 +379,41 @@ export function OrdersPanel({
                           }))
                         }
                         placeholder="000000"
-                        className="flex-1 rounded-sm border border-line bg-paper px-3.5 py-2 text-sm tracking-[0.2em] text-ink focus:border-cobalt focus:outline-none tabular-nums"
+                        className="flex-1 rounded-xl border border-success-border bg-surface px-4 py-2.5 text-center text-lg font-bold tracking-[0.28em] text-navy focus:border-cobalt focus:outline-none tabular-nums"
                       />
                       <button
                         type="button"
                         disabled={busyId === order.id}
                         onClick={() => handleSubmitCode(order)}
-                        className="cursor-pointer rounded-sm bg-ink px-5 py-2 text-sm font-medium text-white hover:bg-cobalt transition-colors whitespace-nowrap"
+                        className="cursor-pointer rounded-xl bg-indigo-cta px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-cta-hover transition-colors whitespace-nowrap shadow-xs min-h-[44px]"
                       >
                         {busyId === order.id ? 'Vérification…' : 'Valider le code'}
                       </button>
                     </div>
                     {errors[order.id] && (
-                      <p className="text-xs font-medium text-[#8B2626]">{errors[order.id]}</p>
+                      <p className="text-xs font-semibold text-[#b91c1c]">{errors[order.id]}</p>
                     )}
                   </div>
                 )}
 
                 {order.status === 'confirmed' && order.codeValidated && (
-                  <div className="border-t border-line pt-3 flex items-center gap-2 text-xs text-cobalt">
-                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  <div className="flex items-center gap-2 text-xs font-medium text-success pt-1">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>
-                      Code unique validé — chaque PDF généré est nominatif et protégé.
+                      Code unique validé — chaque PDF téléchargé est nominatif et protégé.
                     </span>
                   </div>
                 )}
 
                 {/* Surplus choice */}
                 {order.status === 'confirmed' && order.surplusAmount > 0 && (
-                  <div className="border border-line bg-paper p-4 space-y-3 text-xs">
+                  <div className="rounded-xl border border-cobalt-border bg-cobalt-soft/50 p-4 space-y-3 text-xs">
                     <div className="flex flex-wrap justify-between gap-2">
-                      <span className="font-semibold text-ink">
+                      <span className="font-bold text-navy">
                         Surplus détecté : {formatMoney(order.surplusAmount, order.currency)}
                       </span>
                       {order.surplusChoice !== 'none' && (
-                        <span className="text-cobalt font-medium">
+                        <span className="text-cobalt font-semibold">
                           {order.surplusChoice === 'credit'
                             ? 'Converti en crédit client'
                             : `Remboursement demandé (${order.refundStatus === 'completed' ? 'effectué' : 'en attente'})`}
@@ -351,14 +432,14 @@ export function OrdersPanel({
                           <button
                             type="button"
                             onClick={() => onChooseSurplus(order, 'credit')}
-                            className="cursor-pointer rounded-sm bg-cobalt px-3.5 py-2 font-medium text-white hover:bg-cobalt-hover"
+                            className="cursor-pointer rounded-lg bg-cobalt px-3.5 py-2 font-semibold text-white hover:bg-cobalt-hover"
                           >
                             Option A : Garder en crédit client
                           </button>
                           <button
                             type="button"
                             onClick={() => onChooseSurplus(order, 'refund')}
-                            className="cursor-pointer rounded-sm border border-line bg-surface px-3.5 py-2 font-medium text-ink hover:border-ink"
+                            className="cursor-pointer rounded-lg border border-line bg-surface px-3.5 py-2 font-semibold text-navy hover:border-cobalt"
                           >
                             Option B : Demander un remboursement
                           </button>
@@ -369,7 +450,7 @@ export function OrdersPanel({
                         <p className="text-ink-muted tabular-nums">
                           Frais de transfert : {formatMoney(order.transferFee, order.currency)} ·
                           Net à rembourser :{' '}
-                          <strong className="text-ink">
+                          <strong className="text-navy">
                             {formatMoney(order.netRefundAmount, order.currency)}
                           </strong>
                         </p>

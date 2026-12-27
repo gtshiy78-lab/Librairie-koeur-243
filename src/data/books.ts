@@ -7,6 +7,7 @@ export const STORE_MEDIA = {
 
 export const CATEGORIES: Array<'Tout' | BookCategory> = [
   'Tout',
+  'Spiritualité',
   'Romans',
   'Essais & Histoire',
   'Poésie',
@@ -19,6 +20,48 @@ export const KINSHASA_DELIVERY_FEE_USD = 3;
 export const USD_TO_CDF_RATE = 2850;
 
 export const BOOKS: Book[] = [
+  {
+    id: 'comment-prier',
+    title: 'Comment prier',
+    originalTitle: 'How to Pray',
+    author: 'Dag Heward-Mills',
+    translator: 'Professional Translations, Inc.',
+    editionNote: '1re édition française (2013) · 7e impression (2018)',
+    category: 'Spiritualité',
+    publisher: 'Parchment House',
+    year: 2013,
+    pages: 129,
+    isbn: '978-9988-8552-4-6',
+    format: 'PDF numérique intégral (129 p.)',
+    language: 'Français',
+    priceUsd: 5,
+    isTestPrice: true,
+    hasAttachedPdf: true,
+    rightsNote:
+      'Œuvre protégée par le droit d’auteur (Parchment House, 2013). Reproduction et redistribution interdites sans autorisation écrite de l’auteur.',
+    chapters: [
+      { number: 1, title: 'Si vous êtes trop occupé pour prier, alors vous êtes trop occupé', page: 4 },
+      { number: 2, title: 'Pourquoi la prière est mystérieuse', page: 17 },
+      { number: 3, title: 'Que se passe-t-il quand vous ne priez pas', page: 32 },
+      { number: 4, title: 'Comment parler à un personnage très important', page: 45 },
+      { number: 5, title: 'Comment prier en langues peut vous aider', page: 60 },
+      { number: 6, title: 'Les trois plus grands sujets de prière', page: 69 },
+      { number: 7, title: 'Comment prier avec toutes sortes de prières', page: 95 },
+      { number: 8, title: 'Dieu exauce-t-il toutes nos prières ?', page: 103 },
+      { number: 9, title: 'Douze étapes pour une prière exaucée à cent pour cent', page: 105 },
+    ],
+    stockCount: 99,
+    featured: true,
+    editorialTag: 'Premier livre officiel',
+    imageUrl: '/covers/comment-prier.jpg',
+    jacketTheme: 'cobalt',
+    synopsis:
+      'Guide pratique et structuré en neuf chapitres consacré à la discipline, aux formes et aux fondements bibliques de la prière chrétienne (références tirées de la version Louis Segond). L’auteur y aborde la régularité de la prière dans la vie quotidienne, la persévérance, la prière en langues, les grands sujets d’intercession et douze repères pratiques.',
+    excerpt:
+      'Aperçu de l’ouvrage (Chapitre 1, p. 4–16) : l’auteur s’appuie sur l’exemple biblique de Daniel pour montrer pourquoi la prière régulière demeure prioritaire, quelles que soient les responsabilités et le rythme de vie.',
+    librarianNote:
+      'Premier ouvrage de test intégré avec sa couverture officielle et son fichier PDF complet (129 pages) protégé côté serveur. Prix affiché à titre provisoire pour les tests.',
+  },
   {
     id: 'fleuve-memoire',
     title: 'Le Fleuve et la Mémoire',

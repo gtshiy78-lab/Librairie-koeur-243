@@ -45,6 +45,7 @@ export const DEFAULT_PUBLIC_CONFIG = {
     '099',
   ],
   trustedSmsSenders: ['436'],
+  dailyReportWebhookEvent: 'librairie_koeur_rapport',
   provisionalMacroIds: {
     clientsEvents: 'librairie-koeur-events-v1',
     dailyReport: 'librairie-koeur-daily-report-v2',
@@ -84,6 +85,15 @@ export function getServerConfig() {
   const publicBaseUrl = (process.env.APP_PUBLIC_URL || '')
     .trim()
     .replace(/\/+$/, '');
+  const envDownloadSecret = (process.env.DOWNLOAD_TOKEN_SECRET || '').trim();
+  const adminPhones = Array.from(
+    new Set(
+      [
+        (process.env.ADMIN_PHONE_1 || '').trim(),
+        (process.env.ADMIN_PHONE_2 || '').trim(),
+      ].filter(Boolean),
+    ),
+  );
 
   return {
     port: Number(process.env.PORT || 3000),
@@ -91,17 +101,13 @@ export function getServerConfig() {
     confirmEndpointPath: '/api/macrodroid/confirm',
     macrodroidWebhookClientsUrl: (process.env.MACRODROID_WEBHOOK_CLIENTS_URL || '').trim(),
     macrodroidWebhookDailyReportUrl: (process.env.MACRODROID_WEBHOOK_DAILY_REPORT_URL || '').trim(),
-    macrodroidWebhookConfirmationsUrl: (
-      process.env.MACRODROID_WEBHOOK_CONFIRMATIONS_URL || ''
-    ).trim(),
     macrodroidWebhookSecret: (process.env.MACRODROID_WEBHOOK_SECRET || '').trim(),
     firebaseProjectId: readFirebaseProjectId(),
-    adminPhones: [
-      (process.env.ADMIN_PHONE_1 || '').trim(),
-      (process.env.ADMIN_PHONE_2 || '').trim(),
-    ].filter(Boolean),
-    downloadTokenSecret:
-      (process.env.DOWNLOAD_TOKEN_SECRET || '').trim() || EPHEMERAL_DOWNLOAD_SECRET,
+    adminPhones,
+    downloadTokenSecretConfigured: Boolean(envDownloadSecret),
+    // Uses process.env.DOWNLOAD_TOKEN_SECRET for restart-stable tickets.
+    // Falls back to an ephemeral random secret in memory only when unset (never a hardcoded fake secret).
+    downloadTokenSecret: envDownloadSecret || EPHEMERAL_DOWNLOAD_SECRET,
   };
 }
 

@@ -95,7 +95,7 @@
         },
         "category": {
           "type": "string",
-          "enum": ["Romans", "Essais & Histoire", "Poésie", "Beaux-livres", "Jeunesse"]
+          "enum": ["Spiritualité", "Romans", "Essais & Histoire", "Poésie", "Beaux-livres", "Jeunesse"]
         },
         "priceUsd": {
           "type": "number"
@@ -314,9 +314,21 @@
           "type": "string",
           "maxLength": 128
         },
+        "senderNumber": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "senderVerified": {
+          "type": "string",
+          "enum": ["verified", "unverified_sender", "missing_sender"]
+        },
+        "decisionReason": {
+          "type": "string",
+          "maxLength": 500
+        },
         "status": {
           "type": "string",
-          "enum": ["matched", "needs_review", "unmatched"]
+          "enum": ["pending", "matched", "unmatched", "unexpected", "rejected", "duplicate", "manual_review", "needs_review"]
         },
         "receivedAt": {
           "type": "string",

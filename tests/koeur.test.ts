@@ -1,0 +1,752 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { PDFDocument } from 'pdf-lib';
+import { createApp } from '../server';
+import { getServerConfig } from '../server/config';
+import { buildDailyReport, splitSmsIntoParts } from '../server/dailyReport';
+import {
+  createDownloadTicket,
+  generatePersonalizedPdf,
+  hasPrivatePdf,
+  resolvePrivateBookPath,
+  verifyDownloadTicket,
+} from '../server/pdfGenerator';
+import { reconcileConfirmation } from '../server/reconciliation';
+import {
+  normalizeName,
+  parseMobileMoneySms,
+  verifySmsSender,
+} from '../server/smsParser';
+import { KoeurDurableStore, type MirroredOrder } from '../server/store';
+
+const TEST_SECRET = 'test-macrodroid-secret-243';
+const BASE_TIME_MS = new Date('2026-12-26T14:00:00.000Z').getTime(); // 16:00 Africa/Lubumbashi
+
+function makeOrder(overrides: Partial<MirroredOrder> = {}): MirroredOrder {
+  return {
+    id: 'LK-TEST-1',
+    userId: 'user-1',
+    userEmail: 'client@example.cd',
+    userName: 'JEAN MBUYI',
+    currency: 'CDF',
+    subtotal: 28500,
+    creditApplied: 0,
+    amountDue: 28500,
+    payerPhone: '0991234567',
+    status: 'pending_payment',
+    expiresAtMs: BASE_TIME_MS + 20 * 60 * 1000,
+    items: [
+      {
+        bookId: 'fleuve-memoire',
+        title: 'Le Fleuve et la Memoire',
+        quantity: 1,
+        unitPrice: 28500,
+      },
+    ],
+    createdAtIso: '2026-12-26T14:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function postJson(
+  port: number,
+  urlPath: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const payload = JSON.stringify(body);
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: urlPath,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+          ...headers,
+        },
+      },
+      (res) => {
+        let chunks = '';
+        res.on('data', (d) => (chunks += d));
+        res.on('end', () => {
+          try {
+            resolve({
+              status: res.statusCode || 0,
+              data: JSON.parse(chunks || '{}') as Record<string, unknown>,
+            });
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+    );
+    req.on('error', reject);
+    req.write(payload);
+    req.end();
+  });
+}
+
+function getStatus(port: number, urlPath: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { hostname: '127.0.0.1', port, path: urlPath, method: 'GET' },
+      (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode || 0));
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+describe('Librairie Koeur — Suite de verification complete (24 scenarios)', () => {
+  let tmpDir: string;
+  let storePath: string;
+  let server: http.Server;
+  let port: number;
+  let prevSecret: string | undefined;
+
+  before(async () => {
+    prevSecret = process.env.MACRODROID_WEBHOOK_SECRET;
+    process.env.MACRODROID_WEBHOOK_SECRET = TEST_SECRET;
+
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'koeur-test-'));
+    storePath = path.join(tmpDir, 'koeur_store.json');
+
+    const store = new KoeurDurableStore(storePath);
+    const app = createApp(store);
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        port = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    if (prevSecret === undefined) {
+      delete process.env.MACRODROID_WEBHOOK_SECRET;
+    } else {
+      process.env.MACRODROID_WEBHOOK_SECRET = prevSecret;
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('1. CDF CI valide : parsing et rapprochement deterministe', () => {
+    const rawSms =
+      'Trans. ID: CI261226.1405.A12345. Vous avez recu 28500 CDF de 0991234567 JEAN MBUYI.';
+    const parsed = parseMobileMoneySms(rawSms);
+    assert.equal(parsed.formatDetected, 'CI');
+    assert.equal(parsed.currency, 'CDF');
+    assert.equal(parsed.amountReceived, 28500);
+    assert.equal(parsed.payerPhone, '0991234567');
+    assert.equal(parsed.payerName, 'JEAN MBUYI');
+    assert.equal(parsed.isMalformed, false);
+
+    const decision = reconcileConfirmation(
+      {
+        transactionRef: parsed.transactionRef!,
+        currency: 'CDF',
+        amountReceived: parsed.amountReceived!,
+        payerName: parsed.payerName,
+        payerPhone: parsed.payerPhone,
+        receivedAtMs: BASE_TIME_MS + 5 * 60 * 1000,
+        rawSms,
+        isMalformed: parsed.isMalformed,
+        parseIssues: parsed.parseIssues,
+        senderVerified: verifySmsSender('436', ['436']).status,
+        isDuplicate: false,
+      },
+      [makeOrder()],
+    );
+    assert.equal(decision.status, 'matched');
+    assert.equal(decision.paymentValidated, true);
+    assert.equal(decision.matchedOrderId, 'LK-TEST-1');
+  });
+
+  it('2. USD PP valide (sans numero de telephone) : parsing et rapprochement exact', () => {
+    const rawSms =
+      'Ref PP261226.1410.B98765 Vous avez recu 15.00 USD de Marie Kabila. Nouveau solde.';
+    const parsed = parseMobileMoneySms(rawSms);
+    assert.equal(parsed.formatDetected, 'PP');
+    assert.equal(parsed.currency, 'USD');
+    assert.equal(parsed.amountReceived, 15);
+    assert.equal(parsed.payerPhone, null);
+    assert.equal(parsed.payerName, 'MARIE KABILA');
+    assert.equal(parsed.isMalformed, false);
+
+    const usdOrder = makeOrder({
+      id: 'LK-USD-1',
+      currency: 'USD',
+      subtotal: 15,
+      amountDue: 15,
+      payerName: 'MARIE KABILA',
+      payerPhone: '0812345678',
+    });
+
+    const decision = reconcileConfirmation(
+      {
+        transactionRef: parsed.transactionRef!,
+        currency: 'USD',
+        amountReceived: parsed.amountReceived!,
+        payerName: parsed.payerName,
+        payerPhone: parsed.payerPhone,
+        receivedAtMs: BASE_TIME_MS + 3 * 60 * 1000,
+        rawSms,
+        isMalformed: parsed.isMalformed,
+        parseIssues: parsed.parseIssues,
+        senderVerified: 'verified',
+        isDuplicate: false,
+      },
+      [usdOrder],
+    );
+    assert.equal(decision.status, 'matched');
+    assert.equal(decision.paymentValidated, true);
+    assert.equal(decision.matchedOrderId, 'LK-USD-1');
+  });
+
+  it('3. Format SMS non reconnu : classe mal forme et rejete', () => {
+    const parsed = parseMobileMoneySms('Bonjour, merci pour votre message!');
+    assert.equal(parsed.isMalformed, true);
+    assert.equal(parsed.transactionRef, null);
+    assert.equal(parsed.currency, null);
+    assert.equal(parsed.amountReceived, null);
+  });
+
+  it('4. Reference de transaction dupliquee : statut duplicate bloque', () => {
+    const decision = reconcileConfirmation(
+      {
+        transactionRef: 'CI261226_DUP',
+        currency: 'CDF',
+        amountReceived: 28500,
+        payerName: 'JEAN MBUYI',
+        payerPhone: '0991234567',
+        receivedAtMs: BASE_TIME_MS + 60_000,
+        rawSms: 'CI261226_DUP 28500 CDF de 0991234567 JEAN MBUYI',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: true,
+      },
+      [makeOrder()],
+    );
+    assert.equal(decision.status, 'duplicate');
+    assert.equal(decision.paymentValidated, false);
+  });
+
+  it('5. Aucune commande correspondante : classe unmatched quand aucune commande active', () => {
+    const decision = reconcileConfirmation(
+      {
+        transactionRef: 'CI261226_NONE',
+        currency: 'CDF',
+        amountReceived: 10000,
+        payerName: 'INCONNU TOTAL',
+        payerPhone: '0890000001',
+        receivedAtMs: BASE_TIME_MS,
+        rawSms: 'Trans ID CI261226_NONE recu 10000 CDF de 0890000001 INCONNU TOTAL',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: false,
+      },
+      [],
+    );
+    assert.equal(decision.status, 'unmatched');
+    assert.equal(decision.paymentValidated, false);
+  });
+
+  it('6. Transfert personnel : classe unexpected et jamais valide comme vente', () => {
+    const decision = reconcileConfirmation(
+      {
+        transactionRef: 'CI261226_PERSO',
+        currency: 'CDF',
+        amountReceived: 50000,
+        payerName: 'TANTE ESTHER',
+        payerPhone: '0821112233',
+        receivedAtMs: BASE_TIME_MS,
+        rawSms: 'CI261226_PERSO 50000 CDF de 0821112233 TANTE ESTHER pour famille et loyer',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: false,
+      },
+      [makeOrder()],
+    );
+    assert.equal(decision.status, 'unexpected');
+    assert.equal(decision.paymentValidated, false);
+  });
+
+  it('7. Commande expiree (> 20 min) : paiement tardif jamais auto-valide', () => {
+    const decision = reconcileConfirmation(
+      {
+        transactionRef: 'CI261226_LATE',
+        currency: 'CDF',
+        amountReceived: 28500,
+        payerName: 'JEAN MBUYI',
+        payerPhone: '0991234567',
+        receivedAtMs: BASE_TIME_MS + 25 * 60 * 1000, // 25 min > 20 min
+        rawSms: 'CI261226_LATE 28500 CDF de 0991234567 JEAN MBUYI',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: false,
+      },
+      [makeOrder()],
+    );
+    assert.equal(decision.status, 'manual_review');
+    assert.equal(decision.paymentValidated, false);
+    assert.match(decision.reason, /expir/i);
+  });
+
+  it('8. Devises croisees (Situation A USD->CDF et Situation B CDF->USD) : aucune conversion automatique', () => {
+    // Situation A: requested USD, received CDF
+    const usdOrder = makeOrder({
+      id: 'LK-XA',
+      currency: 'USD',
+      subtotal: 10,
+      amountDue: 10,
+      payerName: 'PAUL TSHIBANGU',
+      payerPhone: '0971112233',
+    });
+    const resA = reconcileConfirmation(
+      {
+        transactionRef: 'CI261226_XA',
+        currency: 'CDF',
+        amountReceived: 28500,
+        payerName: 'PAUL TSHIBANGU',
+        payerPhone: '0971112233',
+        receivedAtMs: BASE_TIME_MS + 60_000,
+        rawSms: 'CI261226_XA 28500 CDF de 0971112233 PAUL TSHIBANGU',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: false,
+      },
+      [usdOrder],
+    );
+    assert.equal(resA.status, 'manual_review');
+    assert.equal(resA.crossCurrency, true);
+    assert.equal(resA.paymentValidated, false);
+    assert.match(resA.reason, /Situation A/i);
+
+    // Situation B: requested CDF, received USD
+    const cdfOrder = makeOrder({
+      id: 'LK-XB',
+      currency: 'CDF',
+      subtotal: 28500,
+      amountDue: 28500,
+      payerName: 'ALINE MBALA',
+      payerPhone: '0851112233',
+    });
+    const resB = reconcileConfirmation(
+      {
+        transactionRef: 'PP261226_XB',
+        currency: 'USD',
+        amountReceived: 10,
+        payerName: 'ALINE MBALA',
+        payerPhone: null,
+        receivedAtMs: BASE_TIME_MS + 60_000,
+        rawSms: 'PP261226_XB 10 USD de ALINE MBALA',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: false,
+      },
+      [cdfOrder],
+    );
+    assert.equal(resB.status, 'manual_review');
+    assert.equal(resB.crossCurrency, true);
+    assert.equal(resB.paymentValidated, false);
+    assert.match(resB.reason, /Situation B/i);
+  });
+
+  it('9. Normalisation majuscules : "Jean Mbuyi" -> "JEAN MBUYI"', () => {
+    assert.equal(normalizeName('  Jean   Mbuyi  '), 'JEAN MBUYI');
+    assert.equal(normalizeName('Élodie N’Goma'), "ELODIE N'GOMA");
+  });
+
+  it('10. Ambiguite (2 commandes en attente pour meme payeur) : manual_review', () => {
+    const o1 = makeOrder({ id: 'LK-AMB-1', payerPhone: '0991234567' });
+    const o2 = makeOrder({ id: 'LK-AMB-2', payerPhone: '0991234567' });
+    const decision = reconcileConfirmation(
+      {
+        transactionRef: 'CI261226_AMB',
+        currency: 'CDF',
+        amountReceived: 28500,
+        payerName: 'JEAN MBUYI',
+        payerPhone: '0991234567',
+        receivedAtMs: BASE_TIME_MS + 60_000,
+        rawSms: 'CI261226_AMB 28500 CDF de 0991234567 JEAN MBUYI',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: false,
+      },
+      [o1, o2],
+    );
+    assert.equal(decision.status, 'manual_review');
+    assert.equal(decision.paymentValidated, false);
+    assert.deepEqual(decision.candidateOrderIds, ['LK-AMB-1', 'LK-AMB-2']);
+  });
+
+  it('11. Montant invalide ou nul : rejete en HTTP 400 et dans le moteur', async () => {
+    const decision = reconcileConfirmation(
+      {
+        transactionRef: 'CI261226_ZERO',
+        currency: 'CDF',
+        amountReceived: 0,
+        payerName: 'JEAN MBUYI',
+        payerPhone: '0991234567',
+        receivedAtMs: BASE_TIME_MS,
+        rawSms: 'CI261226_ZERO 0 CDF de 0991234567 JEAN MBUYI',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: false,
+      },
+      [makeOrder()],
+    );
+    assert.equal(decision.status, 'rejected');
+
+    const res = await postJson(
+      port,
+      '/api/macrodroid/confirm',
+      {
+        payerName: 'Jean Mbuyi',
+        payerPhone: '0991234567',
+        amountReceived: -500,
+        currency: 'CDF',
+        transactionRef: 'CI261226_NEG',
+        rawSms: 'Trans ID CI261226_NEG -500 CDF de 0991234567 Jean Mbuyi',
+      },
+      { 'x-macrodroid-secret': TEST_SECRET },
+    );
+    assert.equal(res.status, 400);
+    assert.equal(res.data.paymentValidated, false);
+  });
+
+  it('12. Secret x-macrodroid-secret absent (401) ou errone (403)', async () => {
+    const payload = {
+      payerName: 'Jean Mbuyi',
+      payerPhone: '0991234567',
+      amountReceived: 28500,
+      currency: 'CDF',
+      transactionRef: 'CI261226_AUTH',
+      rawSms: 'Trans ID CI261226_AUTH 28500 CDF de 0991234567 Jean Mbuyi',
+    };
+    const missing = await postJson(port, '/api/macrodroid/confirm', payload);
+    assert.equal(missing.status, 401);
+
+    const wrong = await postJson(port, '/api/macrodroid/confirm', payload, {
+      'x-macrodroid-secret': 'mauvais-secret',
+    });
+    assert.equal(wrong.status, 403);
+  });
+
+  it('13. SMS mal forme : 202 accepte pour revue avec reconciliationStatus=rejected et paymentValidated=false', async () => {
+    const res = await postJson(
+      port,
+      '/api/macrodroid/confirm',
+      {
+        payerName: 'Jean Mbuyi',
+        payerPhone: '0991234567',
+        amountReceived: 28500,
+        currency: 'CDF',
+        transactionRef: 'CI261226_BADSMS',
+        rawSms: 'texte illisible sans montant ni reference',
+      },
+      { 'x-macrodroid-secret': TEST_SECRET },
+    );
+    assert.equal(res.status, 202);
+    assert.equal(res.data.paymentValidated, false);
+    assert.equal(res.data.reconciliationStatus, 'rejected');
+    assert.equal(res.data.senderVerified, 'missing_sender');
+  });
+
+  it('14 & 15. Persistance apres redemarrage et blocage anti-doublon durable', () => {
+    const restartStorePath = path.join(tmpDir, 'restart_store.json');
+    const store1 = new KoeurDurableStore(restartStorePath);
+    store1.addConfirmation(
+      {
+        id: 'cnf_restart_1',
+        payerName: 'JEAN MBUYI',
+        payerPhone: '0991234567',
+        amountReceived: 28500,
+        currency: 'CDF',
+        transactionRef: 'CI261226_PERSIST',
+        receivedAt: '2026-12-26T14:00:00.000Z',
+        rawSms: 'CI261226_PERSIST 28500 CDF de 0991234567 JEAN MBUYI',
+        senderNumber: '436',
+        senderVerified: 'verified',
+        formatDetected: 'CI',
+        reconciliationStatus: 'matched',
+        matchedOrderId: 'LK-TEST-1',
+        candidateOrderIds: ['LK-TEST-1'],
+        decisionReason: 'OK',
+        paymentValidated: true,
+        acknowledged: true,
+        ingestedAt: '2026-12-26T14:00:01.000Z',
+      },
+      true,
+    );
+
+    // Simulate process restart by instantiating a brand new store pointing to same file
+    const store2 = new KoeurDurableStore(restartStorePath);
+    assert.equal(store2.hasTransactionRef('CI261226_PERSIST'), true);
+    assert.equal(store2.getAllConfirmations().length, 1);
+
+    // Second submission with same ref must be rejected as duplicate (no double validation)
+    const dupCheck = reconcileConfirmation(
+      {
+        transactionRef: 'CI261226_PERSIST',
+        currency: 'CDF',
+        amountReceived: 28500,
+        payerName: 'JEAN MBUYI',
+        payerPhone: '0991234567',
+        receivedAtMs: BASE_TIME_MS + 10_000,
+        rawSms: 'CI261226_PERSIST 28500 CDF de 0991234567 JEAN MBUYI',
+        isMalformed: false,
+        parseIssues: [],
+        senderVerified: 'verified',
+        isDuplicate: store2.hasTransactionRef('CI261226_PERSIST'),
+      },
+      [makeOrder()],
+    );
+    assert.equal(dupCheck.status, 'duplicate');
+    assert.equal(dupCheck.paymentValidated, false);
+  });
+
+  it('16, 17, 18 & 19. Rapport quotidien 18h Lubumbashi : contrat, CDF avant USD, 2 admins, exclusion des transferts inattendus, decoupage SMS sans perte', () => {
+    const adminPhones = ['0990000001', '0810000002'];
+    const report = buildDailyReport({
+      reportDate: '2026-12-26',
+      adminPhones,
+      smsMaxChars: 240,
+      orders: [
+        makeOrder({
+          id: 'LK-PAID-CDF',
+          currency: 'CDF',
+          amountDue: 28500,
+          status: 'confirmed',
+          surplusAmount: 1500,
+          surplusChoice: 'credit',
+          items: [{ bookId: 'b1', title: 'Le Fleuve et la Memoire', quantity: 1, unitPrice: 28500 }],
+        }),
+        makeOrder({
+          id: 'LK-PAID-USD',
+          currency: 'USD',
+          amountDue: 15,
+          status: 'confirmed',
+          refundStatus: 'completed',
+          netRefundAmount: 2,
+          items: [{ bookId: 'b2', title: 'Nuits de Gombe', quantity: 1, unitPrice: 15 }],
+        }),
+      ],
+      confirmations: [
+        {
+          id: 'c1',
+          payerName: 'JEAN MBUYI',
+          payerPhone: '0991234567',
+          amountReceived: 30000,
+          currency: 'CDF',
+          transactionRef: 'CI261226_01',
+          receivedAt: '2026-12-26T10:00:00.000Z',
+          rawSms: 'CI261226_01 30000 CDF',
+          senderNumber: '436',
+          senderVerified: 'verified',
+          formatDetected: 'CI',
+          reconciliationStatus: 'matched',
+          matchedOrderId: 'LK-PAID-CDF',
+          candidateOrderIds: ['LK-PAID-CDF'],
+          decisionReason: 'Valide',
+          paymentValidated: true,
+          acknowledged: true,
+          ingestedAt: '2026-12-26T10:00:01.000Z',
+        },
+        {
+          id: 'c2',
+          payerName: 'MARIE KABILA',
+          payerPhone: null,
+          amountReceived: 15,
+          currency: 'USD',
+          transactionRef: 'PP261226_02',
+          receivedAt: '2026-12-26T11:00:00.000Z',
+          rawSms: 'PP261226_02 15 USD',
+          senderNumber: '436',
+          senderVerified: 'verified',
+          formatDetected: 'PP',
+          reconciliationStatus: 'matched',
+          matchedOrderId: 'LK-PAID-USD',
+          candidateOrderIds: ['LK-PAID-USD'],
+          decisionReason: 'Valide',
+          paymentValidated: true,
+          acknowledged: true,
+          ingestedAt: '2026-12-26T11:00:01.000Z',
+        },
+        {
+          id: 'c3_perso',
+          payerName: 'TANTE ESTHER',
+          payerPhone: '0821112233',
+          amountReceived: 99000,
+          currency: 'CDF',
+          transactionRef: 'CI261226_PERSO',
+          receivedAt: '2026-12-26T12:00:00.000Z',
+          rawSms: 'CI261226_PERSO 99000 CDF famille',
+          senderNumber: '436',
+          senderVerified: 'verified',
+          formatDetected: 'CI',
+          reconciliationStatus: 'unexpected',
+          matchedOrderId: null,
+          candidateOrderIds: [],
+          decisionReason: 'Transfert personnel',
+          paymentValidated: false,
+          acknowledged: true,
+          ingestedAt: '2026-12-26T12:00:01.000Z',
+        },
+      ],
+    });
+
+    // 16. Official webhook contract
+    assert.equal(report.event, 'librairie_koeur_rapport');
+
+    // 17. Totals exclude unexpected personal transfer (99000 CDF)
+    assert.equal(report.metrics.totalCdfReceived, 30000);
+    assert.equal(report.metrics.totalUsdReceived, 15);
+    assert.equal(report.metrics.unexpectedCount, 1);
+    assert.equal(report.metrics.cdfPayers.length, 1);
+    assert.equal(report.metrics.usdPayers.length, 1);
+    assert.equal(report.metrics.totalBooksSold, 2);
+    assert.equal(report.metrics.creditsGrantedCdf, 1500);
+    assert.equal(report.metrics.refundsCompletedUsd, 2);
+
+    // CDF strictly precedes USD in smsText
+    const idxCdf = report.smsText.indexOf('B. PAYEURS CDF');
+    const idxUsd = report.smsText.indexOf('C. PAYEURS USD');
+    assert.ok(idxCdf > 0 && idxUsd > idxCdf, 'CDF doit apparaitre avant USD dans le rapport');
+
+    // 18. Both admin phones included
+    assert.deepEqual(report.adminPhones, adminPhones);
+
+    // 19. SMS parts preserve full text without losing content
+    assert.ok(report.smsParts.length > 1, 'Le rapport doit etre decoupe en plusieurs SMS');
+    assert.match(report.smsParts[0], /^\[1\/\d+\]\s/);
+    const joinedWithoutPrefix = report.smsParts
+      .map((p) => p.replace(/^\[\d+\/\d+\]\s/, ''))
+      .join('\n');
+    assert.equal(joinedWithoutPrefix, report.smsText);
+
+    // Check splitSmsIntoParts short message passthrough
+    assert.deepEqual(splitSmsIntoParts('Court SMS', 480), ['Court SMS']);
+  });
+
+  it('20. DOWNLOAD_TOKEN_SECRET reste stable depuis process.env et invalide si modifie', () => {
+    const prev = process.env.DOWNLOAD_TOKEN_SECRET;
+    try {
+      process.env.DOWNLOAD_TOKEN_SECRET = 'secret-test-stable-pdf-243';
+      assert.equal(getServerConfig().downloadTokenSecretConfigured, true);
+
+      const ticket = createDownloadTicket({
+        uid: 'u1',
+        orderId: 'LK-1',
+        bookId: 'b1',
+        title: 'Test Livre',
+        author: 'Auteur',
+        publisher: 'Librairie Koeur',
+        year: 2026,
+        synopsis: '',
+        excerpt: '',
+        customerName: 'JEAN MBUYI',
+        customerEmail: 'jean@example.cd',
+      });
+
+      // Same secret validates cleanly
+      const verified = verifyDownloadTicket(ticket);
+      assert.ok(verified);
+      assert.equal(verified?.orderId, 'LK-1');
+
+      // Different secret rejects ticket
+      process.env.DOWNLOAD_TOKEN_SECRET = 'secret-different-after-rotation';
+      assert.equal(verifyDownloadTicket(ticket), null);
+    } finally {
+      if (prev === undefined) delete process.env.DOWNLOAD_TOKEN_SECRET;
+      else process.env.DOWNLOAD_TOKEN_SECRET = prev;
+    }
+  });
+
+  it('21. Fonctionnement temporaire avec 1 seul ADMIN_PHONE_1 et deduplication', () => {
+    const prev1 = process.env.ADMIN_PHONE_1;
+    const prev2 = process.env.ADMIN_PHONE_2;
+    try {
+      process.env.ADMIN_PHONE_1 = '0990000001';
+      delete process.env.ADMIN_PHONE_2;
+
+      const cfgOne = getServerConfig();
+      assert.deepEqual(cfgOne.adminPhones, ['0990000001']);
+
+      const reportOne = buildDailyReport({
+        reportDate: '2026-12-27',
+        adminPhones: cfgOne.adminPhones,
+        orders: [],
+        confirmations: [],
+      });
+      assert.deepEqual(reportOne.adminPhones, ['0990000001']);
+
+      // Deduplicate if ADMIN_PHONE_2 equals ADMIN_PHONE_1
+      process.env.ADMIN_PHONE_2 = '0990000001';
+      assert.deepEqual(getServerConfig().adminPhones, ['0990000001']);
+    } finally {
+      if (prev1 === undefined) delete process.env.ADMIN_PHONE_1;
+      else process.env.ADMIN_PHONE_1 = prev1;
+      if (prev2 === undefined) delete process.env.ADMIN_PHONE_2;
+      else process.env.ADMIN_PHONE_2 = prev2;
+    }
+  });
+
+  it('22. Protection du PDF prive : allowlist stricte et blocage du path traversal', () => {
+    assert.equal(hasPrivatePdf('comment-prier'), true);
+    assert.equal(resolvePrivateBookPath('../server.ts'), null);
+    assert.equal(resolvePrivateBookPath('comment-prier.pdf'), null);
+    assert.equal(resolvePrivateBookPath('..\\package.json'), null);
+    assert.equal(resolvePrivateBookPath('inconnu'), null);
+  });
+
+  it('23. Blocage HTTP 404 direct sur /private_books et /assets/aistudio', async () => {
+    const s1 = await getStatus(port, '/private_books/comment-prier.pdf');
+    const s2 = await getStatus(port, '/assets/aistudio/Comment_prier__dff46ee3.pdf');
+    const s3 = await getStatus(port, '/api/downloads/pdf?ticket=invalide.ticket');
+    assert.equal(s1, 404);
+    assert.equal(s2, 404);
+    assert.equal(s3, 403);
+  });
+
+  it('24. Generation nominative du vrai PDF Comment prier (130 pages = 1 certificat + 129 pages)', async () => {
+    const bytes = await generatePersonalizedPdf({
+      uid: 'test-reader',
+      orderId: 'LK-VERIFY-PDF',
+      bookId: 'comment-prier',
+      title: 'Comment prier',
+      author: 'Dag Heward-Mills',
+      publisher: 'Parchment House',
+      year: 2013,
+      synopsis: '',
+      excerpt: '',
+      customerName: 'LECTEUR TEST',
+      customerEmail: 'lecteur@exemple.cd',
+      exp: Date.now() + 60_000,
+    });
+    assert.ok(bytes.byteLength > 500_000, 'Le PDF genere doit contenir le livre complet');
+    const doc = await PDFDocument.load(bytes);
+    assert.equal(doc.getPageCount(), 130);
+    assert.match(doc.getTitle() || '', /Comment prier/);
+  });
+});

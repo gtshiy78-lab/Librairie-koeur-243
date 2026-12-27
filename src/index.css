@@ -2,19 +2,31 @@
 
 @theme {
   --font-serif: "Cormorant Garamond", Georgia, "Times New Roman", serif;
-  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "DM Sans", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 
-  --color-paper: #f7f7f5;
+  --color-paper: #f0f2f8;
   --color-surface: #ffffff;
-  --color-mat: #efeeea;
-  --color-line: #e4e3dd;
-  --color-line-strong: #cfcec6;
-  --color-ink: #161614;
-  --color-ink-muted: #5b5a55;
-  --color-ink-subtle: #787771;
-  --color-cobalt: #1b3b82;
-  --color-cobalt-hover: #142d66;
-  --color-cobalt-soft: #eef2fa;
+  --color-mat: #e6e9f2;
+  --color-line: #dde1ec;
+  --color-line-strong: #c4cbe0;
+  --color-ink: #111834;
+  --color-ink-muted: #4b5574;
+  --color-ink-subtle: #647091;
+
+  --color-navy: #0b1e78;
+  --color-indigo-cta: #3b1d8e;
+  --color-indigo-cta-hover: #2d1470;
+  --color-cobalt: #1747b8;
+  --color-cobalt-hover: #123896;
+  --color-cobalt-soft: #ebf1fa;
+  --color-cobalt-border: #c3d3f2;
+  --color-success: #15803d;
+  --color-success-soft: #eaf6ee;
+  --color-success-border: #b7dec3;
+  --color-pending: #b45309;
+  --color-pending-soft: #fef3c7;
+  --color-gold: #eab308;
 }
 
 @layer base {
@@ -55,6 +67,11 @@
 }
 
 .font-editorial {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.font-tagline {
   font-family: var(--font-serif);
 }
 

@@ -83,15 +83,22 @@ export function BookCover({ book, size = 'card', preferJacket = false }: BookCov
   const palette = JACKET_PALETTES[book.jacketTheme];
 
   if (showImage) {
+    const preserveFullFrame = Boolean(book.hasAttachedPdf);
     return (
-      <div className="relative aspect-[3/4] w-full overflow-hidden bg-mat border border-line">
+      <div
+        className={`relative aspect-[3/4] w-full overflow-hidden rounded-lg border border-line ${
+          preserveFullFrame ? 'bg-[#F8FAFC] p-1.5' : 'bg-mat'
+        }`}
+      >
         <img
           src={book.imageUrl}
           alt={`Couverture de ${book.title} par ${book.author}`}
           referrerPolicy="no-referrer"
           loading={size === 'detail' ? 'eager' : 'lazy'}
           onError={() => setImgFailed(true)}
-          className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
+          className={`h-full w-full transition-transform duration-300 ease-out group-hover:scale-[1.03] ${
+            preserveFullFrame ? 'object-contain rounded-[4px]' : 'object-cover'
+          }`}
         />
       </div>
     );
@@ -100,7 +107,7 @@ export function BookCover({ book, size = 'card', preferJacket = false }: BookCov
   if (size === 'thumb') {
     return (
       <div
-        className={`relative aspect-[3/4] w-full overflow-hidden border ${palette.bg} ${palette.border} ${palette.text} jacket-paper flex flex-col justify-between p-2 select-none`}
+        className={`relative aspect-[3/4] w-full overflow-hidden rounded-md border ${palette.bg} ${palette.border} ${palette.text} jacket-paper flex flex-col justify-between p-2 select-none`}
       >
         <div className={`h-0.5 w-4 ${palette.band}`} />
         <p className="font-editorial text-[10px] leading-[1.1] font-semibold line-clamp-3">
@@ -115,7 +122,7 @@ export function BookCover({ book, size = 'card', preferJacket = false }: BookCov
 
   return (
     <div
-      className={`relative aspect-[3/4] w-full overflow-hidden border ${palette.bg} ${palette.border} ${palette.text} jacket-paper transition-transform duration-300 ease-out ${
+      className={`relative aspect-[3/4] w-full overflow-hidden rounded-lg border ${palette.bg} ${palette.border} ${palette.text} jacket-paper transition-transform duration-300 ease-out ${
         isDetail ? 'p-8 sm:p-10' : 'p-5 sm:p-6 group-hover:-translate-y-0.5'
       } flex flex-col justify-between select-none`}
     >

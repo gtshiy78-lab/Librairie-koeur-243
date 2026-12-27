@@ -1,4 +1,16 @@
-import { AlertTriangle, CheckCircle2, Clock, Minus, Plus, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  Minus,
+  Plus,
+  Smartphone,
+  Trash2,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   Book,
@@ -12,9 +24,11 @@ import {
   convertUsdToCdf,
   formatMoney,
   formatRemainingTime,
+  normalizeName,
   validateDrcPhone,
 } from '../utils/crypto';
 import { BookCover } from './BookCover';
+import { FlagCdfIcon, FlagUsdIcon } from './BrandMark';
 
 interface CartDrawerProps {
   open: boolean;
@@ -66,7 +80,7 @@ export function CartDrawer({
   onExpireOrder,
 }: CartDrawerProps) {
   const [step, setStep] = useState<DrawerStep>('bag');
-  const [currency, setCurrency] = useState<PaymentCurrency>('USD');
+  const [currency, setCurrency] = useState<PaymentCurrency>('CDF');
   const [payerPhone, setPayerPhone] = useState('');
   const [payerName, setPayerName] = useState('');
   const [applyCredit, setApplyCredit] = useState(true);
@@ -182,10 +196,11 @@ export function CartDrawer({
 
     setSubmitting(true);
     try {
+      const normalizedPayerName = currency === 'USD' ? normalizeName(payerName) : undefined;
       const created = await onCreateLockedOrder({
         currency,
         payerPhone: cleanedPhone,
-        ...(currency === 'USD' ? { payerName: payerName.trim() } : {}),
+        ...(currency === 'USD' && normalizedPayerName ? { payerName: normalizedPayerName } : {}),
         creditApplied,
         subtotal,
         amountDue,
@@ -229,42 +244,57 @@ export function CartDrawer({
       onClick={onClose}
     >
       <aside
-        className="animate-drawer-enter flex h-full w-full max-w-[490px] flex-col bg-surface border-l border-line"
+        className="animate-drawer-enter flex h-full w-full max-w-[490px] flex-col bg-paper sm:rounded-l-2xl overflow-hidden shadow-2xl border-l border-line"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-line px-6 py-4">
-          <div>
-            <h2 className="font-editorial text-2xl font-semibold text-ink">
-              {step === 'bag'
-                ? 'Consulter mon panier'
-                : step === 'payment'
-                  ? 'Validation Mobile Money'
-                  : 'Instructions de paiement'}
-            </h2>
-            <p className="text-xs text-ink-subtle tabular-nums">
-              {step === 'bag' && `${enrichedItems.reduce((s, i) => s + i.quantity, 0)} livre(s) sélectionné(s)`}
-              {step === 'payment' && 'La commande sera verrouillée après validation.'}
-              {step === 'instructions' && lockedOrder && `Commande ${lockedOrder.id}`}
-            </p>
+        <div className="flex items-center justify-between border-b border-line bg-surface px-5 sm:px-6 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            {step === 'payment' && (
+              <button
+                type="button"
+                aria-label="Retour au panier"
+                onClick={() => {
+                  setErrorMsg('');
+                  setStep('bag');
+                }}
+                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-line bg-paper text-navy hover:bg-cobalt-soft transition-colors"
+              >
+                <ArrowLeft className="h-4 w-4" strokeWidth={1.9} />
+              </button>
+            )}
+            <div className="min-w-0">
+              <h2 className="font-editorial text-xl sm:text-2xl font-bold text-navy truncate">
+                {step === 'bag'
+                  ? 'Mon panier'
+                  : step === 'payment'
+                    ? 'Validation de commande'
+                    : 'Instructions de paiement'}
+              </h2>
+              <p className="text-xs text-ink-subtle tabular-nums">
+                {step === 'bag' && `${enrichedItems.reduce((s, i) => s + i.quantity, 0)} livre(s) sélectionné(s)`}
+                {step === 'payment' && 'La commande sera verrouillée après validation.'}
+                {step === 'instructions' && lockedOrder && `Commande ${lockedOrder.id}`}
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fermer le panier"
-            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-sm border border-line text-ink hover:border-line-strong"
+            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-line bg-paper text-ink-muted hover:border-line-strong hover:text-navy transition-colors"
           >
-            <X className="h-4 w-4" strokeWidth={1.75} />
+            <X className="h-4 w-4" strokeWidth={1.9} />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto px-6 py-6">
+        <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-5">
           {step === 'bag' && (
             <>
               {enrichedItems.length === 0 ? (
-                <div className="py-16 text-center">
-                  <p className="font-editorial text-2xl font-semibold text-ink">
+                <div className="rounded-2xl border border-line bg-surface px-6 py-16 text-center shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
+                  <p className="font-editorial text-2xl font-bold text-navy">
                     Votre panier est vide
                   </p>
                   <p className="mt-2 text-sm text-ink-muted">
@@ -272,11 +302,11 @@ export function CartDrawer({
                   </p>
                 </div>
               ) : (
-                <div className="divide-y divide-line">
+                <div className="space-y-3">
                   {enrichedItems.map((entry) => (
                     <div
                       key={`${entry.bookId}-${entry.edition}`}
-                      className="flex gap-4 py-4 first:pt-0"
+                      className="flex gap-4 rounded-xl border border-line bg-surface p-3.5 shadow-[0_2px_8px_rgba(11,30,120,0.04)]"
                     >
                       <div className="w-16 shrink-0">
                         <BookCover book={entry.book} size="thumb" />
@@ -284,55 +314,55 @@ export function CartDrawer({
                       <div className="flex flex-1 min-w-0 flex-col justify-between">
                         <div>
                           <div className="flex items-start justify-between gap-2">
-                            <h3 className="font-editorial text-lg font-semibold leading-tight text-ink truncate">
+                            <h3 className="font-editorial text-base font-bold leading-tight text-navy truncate">
                               {entry.book.title}
                             </h3>
                             <button
                               type="button"
                               aria-label={`Retirer ${entry.book.title}`}
                               onClick={() => onRemoveItem(entry.bookId, entry.edition)}
-                              className="cursor-pointer p-1 text-ink-subtle hover:text-ink"
+                              className="cursor-pointer rounded-lg p-1.5 text-ink-subtle hover:bg-[#fee2e2] hover:text-[#b91c1c] transition-colors shrink-0"
                             >
-                              <Trash2 className="h-4 w-4" strokeWidth={1.6} />
+                              <Trash2 className="h-4 w-4" strokeWidth={1.7} />
                             </button>
                           </div>
-                          <p className="text-xs text-ink-muted mt-0.5">
+                          <p className="text-xs text-ink-muted mt-0.5 truncate">
                             {entry.book.author} · PDF numérique
                           </p>
                         </div>
 
                         <div className="mt-3 flex items-center justify-between gap-3">
-                          <div className="inline-flex items-center border border-line rounded-sm">
+                          <div className="inline-flex items-center rounded-lg border border-line bg-paper overflow-hidden">
                             <button
                               type="button"
                               aria-label="Diminuer la quantité"
                               onClick={() => onUpdateQuantity(entry.bookId, entry.edition, -1)}
-                              className="cursor-pointer h-8 w-8 inline-flex items-center justify-center text-ink hover:bg-paper"
+                              className="cursor-pointer h-8 w-8 inline-flex items-center justify-center text-navy hover:bg-cobalt-soft transition-colors"
                             >
                               <Minus className="h-3.5 w-3.5" />
                             </button>
-                            <span className="px-2.5 text-xs font-medium tabular-nums">
+                            <span className="px-3 text-xs font-bold text-navy tabular-nums">
                               {entry.quantity}
                             </span>
                             <button
                               type="button"
                               aria-label="Augmenter la quantité"
                               onClick={() => onUpdateQuantity(entry.bookId, entry.edition, 1)}
-                              className="cursor-pointer h-8 w-8 inline-flex items-center justify-center text-ink hover:bg-paper"
+                              className="cursor-pointer h-8 w-8 inline-flex items-center justify-center text-navy hover:bg-cobalt-soft transition-colors"
                             >
                               <Plus className="h-3.5 w-3.5" />
                             </button>
                           </div>
 
                           <div className="text-right tabular-nums">
-                            <div className="text-sm font-medium text-ink">
-                              {formatMoney(entry.unitPriceUsd * entry.quantity, 'USD')}
-                            </div>
-                            <div className="text-[11px] text-ink-subtle">
+                            <div className="text-sm font-bold text-navy">
                               {formatMoney(
                                 convertUsdToCdf(entry.unitPriceUsd * entry.quantity, config.usdToCdfRate),
                                 'CDF',
                               )}
+                            </div>
+                            <div className="text-[11px] font-medium text-ink-subtle">
+                              {formatMoney(entry.unitPriceUsd * entry.quantity, 'USD')}
                             </div>
                           </div>
                         </div>
@@ -345,31 +375,13 @@ export function CartDrawer({
           )}
 
           {step === 'payment' && (
-            <form id="mm-checkout-form" onSubmit={handleSubmitOrder} className="space-y-5">
-              {/* Step 1: Currency selector (distinct forms!) */}
-              <div>
-                <span className="block text-xs font-medium text-ink mb-2">
+            <form id="mm-checkout-form" onSubmit={handleSubmitOrder} className="space-y-4">
+              {/* Step 1: Currency selector (Screen 4 — CDF first, distinct forms) */}
+              <div className="rounded-2xl border border-line bg-surface p-4 shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
+                <span className="block text-xs font-bold text-navy mb-3">
                   1. Choisissez votre devise de paiement
                 </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCurrency('USD');
-                      setErrorMsg('');
-                    }}
-                    className={`cursor-pointer rounded-sm border px-3 py-3 text-left transition-colors ${
-                      currency === 'USD'
-                        ? 'border-cobalt bg-cobalt-soft text-cobalt'
-                        : 'border-line bg-surface text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold">Dollars américains (USD)</div>
-                    <div className="mt-0.5 text-xs tabular-nums">
-                      {formatMoney(subtotalUsd, 'USD')}
-                    </div>
-                  </button>
-
+                <div className="space-y-2.5">
                   <button
                     type="button"
                     onClick={() => {
@@ -377,15 +389,65 @@ export function CartDrawer({
                       setPayerName('');
                       setErrorMsg('');
                     }}
-                    className={`cursor-pointer rounded-sm border px-3 py-3 text-left transition-colors ${
+                    className={`w-full cursor-pointer rounded-xl border-2 px-4 py-3 text-left transition-colors flex items-center justify-between gap-3 ${
                       currency === 'CDF'
-                        ? 'border-cobalt bg-cobalt-soft text-cobalt'
-                        : 'border-line bg-surface text-ink-muted hover:text-ink'
+                        ? 'border-success bg-success-soft'
+                        : 'border-line bg-surface hover:border-line-strong'
                     }`}
                   >
-                    <div className="text-xs font-semibold">Francs congolais (CDF)</div>
-                    <div className="mt-0.5 text-xs tabular-nums">
-                      {formatMoney(convertUsdToCdf(subtotalUsd, config.usdToCdfRate), 'CDF')}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <FlagCdfIcon className="h-6 w-9 shrink-0 rounded-[3px] shadow-xs" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-navy">
+                          Francs congolais (CDF)
+                        </div>
+                        <div
+                          className={`text-[11px] font-semibold ${
+                            currency === 'CDF' ? 'text-success' : 'text-ink-subtle'
+                          }`}
+                        >
+                          Nom non demandé
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums shrink-0">
+                      <div className="text-sm font-bold text-navy">
+                        {formatMoney(convertUsdToCdf(subtotalUsd, config.usdToCdfRate), 'CDF')}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCurrency('USD');
+                      setErrorMsg('');
+                    }}
+                    className={`w-full cursor-pointer rounded-xl border-2 px-4 py-3 text-left transition-colors flex items-center justify-between gap-3 ${
+                      currency === 'USD'
+                        ? 'border-cobalt bg-cobalt-soft'
+                        : 'border-line bg-surface hover:border-line-strong'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <FlagUsdIcon className="h-6 w-9 shrink-0 rounded-[3px] shadow-xs" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-navy">
+                          Dollars américains (USD)
+                        </div>
+                        <div
+                          className={`text-[11px] font-semibold ${
+                            currency === 'USD' ? 'text-cobalt' : 'text-ink-subtle'
+                          }`}
+                        >
+                          Nom obligatoire
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right tabular-nums shrink-0">
+                      <div className="text-sm font-bold text-navy">
+                        {formatMoney(subtotalUsd, 'USD')}
+                      </div>
                     </div>
                   </button>
                 </div>
@@ -393,7 +455,7 @@ export function CartDrawer({
 
               {/* Client Credit option if balance > 0 */}
               {availableCredit > 0 && (
-                <label className="flex cursor-pointer items-start gap-3 border border-line bg-paper p-3.5 text-xs text-ink">
+                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-cobalt-border bg-cobalt-soft/60 p-3.5 text-xs text-ink">
                   <input
                     type="checkbox"
                     checked={applyCredit}
@@ -401,7 +463,7 @@ export function CartDrawer({
                     className="mt-0.5 accent-cobalt"
                   />
                   <div>
-                    <span className="font-medium">
+                    <span className="font-bold text-navy">
                       Utiliser mon crédit disponible ({formatMoney(availableCredit, currency)})
                     </span>
                     <p className="mt-0.5 text-ink-muted">
@@ -412,38 +474,65 @@ export function CartDrawer({
                 </label>
               )}
 
-              {/* Common field: 10-digit Mobile Money phone */}
-              <div>
-                <label htmlFor="mm-phone" className="block text-xs font-medium text-ink mb-1">
-                  2. Numéro Mobile Money (10 chiffres, commence par 0)
-                </label>
-                <input
-                  id="mm-phone"
-                  type="tel"
-                  inputMode="numeric"
-                  maxLength={10}
-                  value={payerPhone}
-                  onChange={(e) => setPayerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                  placeholder="Ex. 0991234567"
-                  className="w-full rounded-sm border border-line bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none tabular-nums"
-                />
-                {phoneValidation?.valid && (
-                  <p className="mt-1.5 text-[11px] text-ink-muted leading-relaxed">
-                    {phoneValidation.warning}
-                  </p>
-                )}
-                {phoneValidation && !phoneValidation.valid && payerPhone.length > 0 && (
-                  <p className="mt-1.5 text-[11px] font-medium text-[#8B2626]">
-                    {phoneValidation.error}
-                  </p>
-                )}
-              </div>
+              {/* Screen 5: Distinct tinted payment form container */}
+              {currency === 'CDF' ? (
+                <div className="rounded-2xl border border-success-border bg-success-soft/75 p-4 space-y-3">
+                  <div className="flex items-center gap-2.5">
+                    <FlagCdfIcon className="h-5 w-7 rounded-[2px] shrink-0" />
+                    <div>
+                      <p className="text-sm font-bold text-navy">Paiement en CDF</p>
+                      <p className="text-[11px] text-ink-muted">
+                        Seulement le numéro Mobile Money est requis.
+                      </p>
+                    </div>
+                  </div>
 
-              {/* DISTINCT USD-ONLY FIELD: Exact Payer Name */}
-              {currency === 'USD' && (
-                <div className="space-y-2.5">
-                  <div className="border border-[#C9B38C] bg-[#FAF6EE] p-3.5 text-xs text-[#4F3B18] leading-relaxed flex gap-2.5">
-                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <label htmlFor="mm-phone" className="block text-xs font-semibold text-navy mb-1.5">
+                      2. Numéro Mobile Money (10 chiffres, commence par 0)
+                    </label>
+                    <div className="relative">
+                      <Smartphone
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="mm-phone"
+                        type="tel"
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={payerPhone}
+                        onChange={(e) => setPayerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                        placeholder="Ex. 0991234567"
+                        className="w-full rounded-xl border border-line bg-surface pl-9 pr-3.5 py-2.5 text-sm text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none tabular-nums"
+                      />
+                    </div>
+                    {phoneValidation?.valid && (
+                      <p className="mt-1.5 text-[11px] text-ink-muted leading-relaxed">
+                        {phoneValidation.warning}
+                      </p>
+                    )}
+                    {phoneValidation && !phoneValidation.valid && payerPhone.length > 0 && (
+                      <p className="mt-1.5 text-[11px] font-semibold text-[#b91c1c]">
+                        {phoneValidation.error}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-cobalt-border bg-cobalt-soft/80 p-4 space-y-3.5">
+                  <div className="flex items-center gap-2.5">
+                    <FlagUsdIcon className="h-5 w-7 rounded-[2px] shrink-0" />
+                    <div>
+                      <p className="text-sm font-bold text-navy">Paiement en USD</p>
+                      <p className="text-[11px] text-ink-muted">
+                        Numéro et nom exact du titulaire requis.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[#f2c97d] bg-pending-soft/80 p-3 text-xs text-[#78350f] leading-relaxed flex gap-2.5">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-pending" aria-hidden="true" />
                     <p>
                       Veuillez saisir le nom exact du titulaire du compte Mobile Money. Respectez
                       l&apos;orthographe, l&apos;ordre des noms et les espaces. Toute différence
@@ -452,42 +541,87 @@ export function CartDrawer({
                   </div>
 
                   <div>
+                    <label htmlFor="mm-phone" className="block text-xs font-semibold text-navy mb-1.5">
+                      2. Numéro Mobile Money (10 chiffres, commence par 0)
+                    </label>
+                    <div className="relative">
+                      <Smartphone
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="mm-phone"
+                        type="tel"
+                        inputMode="numeric"
+                        maxLength={10}
+                        value={payerPhone}
+                        onChange={(e) => setPayerPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                        placeholder="Ex. 0991234567"
+                        className="w-full rounded-xl border border-line bg-surface pl-9 pr-3.5 py-2.5 text-sm text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none tabular-nums"
+                      />
+                    </div>
+                    {phoneValidation?.valid && (
+                      <p className="mt-1.5 text-[11px] text-ink-muted leading-relaxed">
+                        {phoneValidation.warning}
+                      </p>
+                    )}
+                    {phoneValidation && !phoneValidation.valid && payerPhone.length > 0 && (
+                      <p className="mt-1.5 text-[11px] font-semibold text-[#b91c1c]">
+                        {phoneValidation.error}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
                     <label
                       htmlFor="mm-payer-name"
-                      className="block text-xs font-medium text-ink mb-1"
+                      className="block text-xs font-semibold text-navy mb-1.5"
                     >
                       3. Nom exact du titulaire du compte Mobile Money
                     </label>
-                    <input
-                      id="mm-payer-name"
-                      type="text"
-                      value={payerName}
-                      onChange={(e) => setPayerName(e.target.value)}
-                      placeholder="Tel qu’affiché dans le SMS de confirmation USD"
-                      className="w-full rounded-sm border border-line bg-surface px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none"
-                    />
+                    <div className="relative">
+                      <UserCheck
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="mm-payer-name"
+                        type="text"
+                        value={payerName}
+                        onChange={(e) => setPayerName(e.target.value.toUpperCase())}
+                        placeholder="EX. JEAN MBUYI"
+                        className="w-full rounded-xl border border-line bg-surface pl-9 pr-3.5 py-2.5 text-sm uppercase text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
 
               {/* Beneficiary reminder */}
-              <div className="border-t border-line pt-4 text-xs text-ink-muted space-y-1">
-                <p>
-                  Bénéficiaire prévu :{' '}
-                  <strong className="text-ink">{config.beneficiaryName}</strong>
-                </p>
-                <p>
-                  Numéro de réception :{' '}
-                  <strong className="text-ink tabular-nums">{config.beneficiaryPhone}</strong>
-                </p>
-                <p>
-                  Délai de paiement après validation :{' '}
-                  <strong className="text-ink">{config.paymentWindowMinutes} minutes</strong>
-                </p>
+              <div className="rounded-xl border border-line bg-surface p-4 text-xs text-ink-muted space-y-1.5">
+                <div className="flex justify-between gap-3">
+                  <span>Opérateur principal</span>
+                  <strong className="text-navy">Airtel Money</strong>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span>Bénéficiaire prévu</span>
+                  <strong className="text-navy">{config.beneficiaryName}</strong>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span>Numéro de réception</span>
+                  <strong className="text-navy tabular-nums">{config.beneficiaryPhone}</strong>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span>Délai de paiement</span>
+                  <strong className="text-navy">{config.paymentWindowMinutes} minutes</strong>
+                </div>
               </div>
 
               {errorMsg && (
-                <p role="alert" className="text-xs font-medium text-[#8B2626] leading-relaxed">
+                <p
+                  role="alert"
+                  className="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-xs font-semibold text-[#b91c1c] leading-relaxed"
+                >
                   {errorMsg}
                 </p>
               )}
@@ -495,73 +629,81 @@ export function CartDrawer({
           )}
 
           {step === 'instructions' && lockedOrder && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               {isExpired ? (
-                <div className="border border-[#D8B4B4] bg-[#FAF1F1] p-4 text-sm text-[#7A2323]">
-                  <p className="font-semibold">Session de paiement expirée</p>
-                  <p className="mt-1 text-xs leading-relaxed">
+                <div className="rounded-2xl border border-[#fecaca] bg-[#fef2f2] p-5 text-center text-sm text-[#991b1b]">
+                  <p className="font-bold">Session de paiement expirée</p>
+                  <p className="mt-1.5 text-xs leading-relaxed">
                     Le délai de {config.paymentWindowMinutes} minutes est écoulé sans confirmation.
                     Veuillez recommencer une nouvelle commande pour générer une session active.
                   </p>
                 </div>
               ) : (
-                <div className="border border-line bg-paper p-4 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-2.5">
-                    <Clock className="h-4 w-4 text-cobalt shrink-0" aria-hidden="true" />
-                    <div>
-                      <p className="text-xs font-medium text-ink">Délai restant pour payer</p>
-                      <p className="text-[11px] text-ink-muted">
-                        Commande verrouillée · montant non modifiable
-                      </p>
-                    </div>
+                <div className="rounded-2xl border border-cobalt-border bg-surface p-5 text-center shadow-[0_2px_10px_rgba(11,30,120,0.05)]">
+                  <div className="inline-flex items-center justify-center gap-2 text-navy">
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-cobalt-soft text-indigo-cta">
+                      <Clock className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <span className="font-editorial text-4xl font-extrabold tracking-tight text-navy tabular-nums">
+                      {formatRemainingTime(remainingMs)}
+                    </span>
                   </div>
-                  <span className="font-editorial text-3xl font-semibold text-cobalt tabular-nums">
-                    {formatRemainingTime(remainingMs)}
-                  </span>
+                  <p className="mt-1 text-xs font-medium text-ink-muted">
+                    Temps restant · commande verrouillée (montant non modifiable)
+                  </p>
                 </div>
               )}
 
-              <div className="border border-line bg-surface p-5 space-y-2.5 text-sm">
-                <div className="flex items-center gap-2 text-cobalt text-xs font-medium">
-                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                  <span>Commande enregistrée et instructions transmises par SMS</span>
+              <div className="rounded-2xl border border-line bg-surface p-5 space-y-3 text-sm shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
+                <div className="flex items-center justify-center gap-2 rounded-lg bg-success-soft px-3 py-2 text-success text-xs font-semibold">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Commande enregistrée · instructions transmises par SMS</span>
                 </div>
-                <div className="flex justify-between text-xs text-ink-muted pt-2 border-t border-line">
-                  <span>Montant exact à envoyer</span>
-                  <span className="font-semibold text-ink text-base tabular-nums">
+
+                <div className="text-center py-1">
+                  <p className="text-xs text-ink-subtle">Envoyez exactement :</p>
+                  <p className="mt-0.5 font-editorial text-3xl font-extrabold text-cobalt tabular-nums">
                     {formatMoney(lockedOrder.amountDue, lockedOrder.currency)}
-                  </span>
+                  </p>
                 </div>
-                <div className="flex justify-between text-xs text-ink-muted">
-                  <span>Bénéficiaire</span>
-                  <span className="font-medium text-ink">{lockedOrder.beneficiaryName}</span>
-                </div>
-                <div className="flex justify-between text-xs text-ink-muted">
-                  <span>Numéro Mobile Money</span>
-                  <span className="font-semibold text-ink tabular-nums">
-                    {lockedOrder.beneficiaryPhone}
-                  </span>
-                </div>
-                {lockedOrder.payerName && (
-                  <div className="flex justify-between text-xs text-ink-muted">
-                    <span>Titulaire déclaré (USD)</span>
-                    <span className="font-medium text-ink">{lockedOrder.payerName}</span>
+
+                <div className="space-y-1.5 border-t border-line pt-3 text-xs text-ink-muted">
+                  <div className="flex justify-between gap-3">
+                    <span>Bénéficiaire</span>
+                    <span className="font-bold text-navy">{lockedOrder.beneficiaryName}</span>
                   </div>
-                )}
-                <div className="flex justify-between text-xs text-ink-muted">
-                  <span>Votre numéro</span>
-                  <span className="font-medium text-ink tabular-nums">{lockedOrder.payerPhone}</span>
+                  <div className="flex justify-between gap-3">
+                    <span>Numéro Mobile Money</span>
+                    <span className="font-bold text-navy tabular-nums">
+                      {lockedOrder.beneficiaryPhone}
+                    </span>
+                  </div>
+                  {lockedOrder.payerName && (
+                    <div className="flex justify-between gap-3">
+                      <span>Titulaire déclaré (USD)</span>
+                      <span className="font-bold text-navy">{lockedOrder.payerName}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-3">
+                    <span>Votre numéro</span>
+                    <span className="font-semibold text-ink tabular-nums">
+                      {lockedOrder.payerPhone}
+                    </span>
+                  </div>
                 </div>
               </div>
 
               {/* USSD Guide */}
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold text-ink">
+              <div className="space-y-2.5">
+                <h3 className="text-xs font-bold text-navy px-1">
                   Étapes USSD (codes à vérifier auprès des opérateurs avant production)
                 </h3>
                 {config.ussdGuides.map((guide) => (
-                  <div key={guide.operator} className="border border-line bg-paper p-3.5">
-                    <p className="text-xs font-semibold text-ink">{guide.operator}</p>
+                  <div
+                    key={guide.operator}
+                    className="rounded-xl border border-cobalt-border bg-cobalt-soft/65 p-3.5"
+                  >
+                    <p className="text-xs font-bold text-navy">{guide.operator}</p>
                     <ol className="mt-1.5 space-y-1 text-[11px] text-ink-muted list-decimal list-inside leading-relaxed">
                       {guide.steps.map((s) => (
                         <li key={s}>{s}</li>
@@ -571,9 +713,9 @@ export function CartDrawer({
                 ))}
               </div>
 
-              <p className="text-xs text-ink-muted leading-relaxed">
+              <p className="text-xs text-ink-muted leading-relaxed text-center px-2">
                 Dès confirmation effective de votre paiement, un{' '}
-                <strong className="text-ink">code de validation à 6 chiffres</strong> vous sera
+                <strong className="text-navy">code de validation à 6 chiffres</strong> vous sera
                 envoyé par SMS pour débloquer le téléchargement PDF dans « Mes commandes ».
               </p>
 
@@ -585,7 +727,7 @@ export function CartDrawer({
                   onClose();
                   onGoToOrders();
                 }}
-                className="w-full cursor-pointer rounded-sm bg-ink px-5 py-3 text-sm font-medium text-white hover:bg-cobalt transition-colors min-h-[44px]"
+                className="w-full cursor-pointer rounded-xl bg-indigo-cta px-5 py-3.5 text-sm font-semibold text-white hover:bg-indigo-cta-hover transition-colors shadow-sm min-h-[46px]"
               >
                 Suivre ma commande
               </button>
@@ -595,26 +737,35 @@ export function CartDrawer({
 
         {/* Footer */}
         {step !== 'instructions' && (
-          <div className="border-t border-line bg-paper px-6 py-5 space-y-4">
+          <div className="border-t border-line bg-surface px-5 sm:px-6 py-4 space-y-3.5 shadow-[0_-4px_14px_rgba(11,30,120,0.04)]">
             <div className="space-y-1.5 text-sm">
-              <div className="flex justify-between text-ink-muted text-xs tabular-nums">
-                <span>Sous-total</span>
-                <span>
-                  {step === 'bag'
-                    ? `${formatMoney(subtotalUsd, 'USD')} · ${formatMoney(convertUsdToCdf(subtotalUsd, config.usdToCdfRate), 'CDF')}`
-                    : formatMoney(subtotal, currency)}
+              <div className="flex justify-between items-baseline text-ink-muted text-xs tabular-nums">
+                <span>{step === 'bag' ? 'Total estimé' : 'Sous-total'}</span>
+                <span className={step === 'bag' ? 'text-right' : ''}>
+                  {step === 'bag' ? (
+                    <>
+                      <strong className="text-base font-extrabold text-navy block">
+                        {formatMoney(convertUsdToCdf(subtotalUsd, config.usdToCdfRate), 'CDF')}
+                      </strong>
+                      <span className="text-[11px] text-ink-subtle">
+                        {formatMoney(subtotalUsd, 'USD')}
+                      </span>
+                    </>
+                  ) : (
+                    formatMoney(subtotal, currency)
+                  )}
                 </span>
               </div>
               {step === 'payment' && creditApplied > 0 && (
-                <div className="flex justify-between text-cobalt text-xs tabular-nums">
+                <div className="flex justify-between text-success font-medium text-xs tabular-nums">
                   <span>Crédit appliqué</span>
                   <span>- {formatMoney(creditApplied, currency)}</span>
                 </div>
               )}
               {step === 'payment' && (
-                <div className="flex justify-between border-t border-line pt-2 font-semibold text-ink tabular-nums">
+                <div className="flex justify-between border-t border-line pt-2 font-bold text-navy tabular-nums">
                   <span>Net à payer</span>
-                  <span>{formatMoney(amountDue, currency)}</span>
+                  <span className="text-base">{formatMoney(amountDue, currency)}</span>
                 </div>
               )}
             </div>
@@ -624,9 +775,10 @@ export function CartDrawer({
                 type="button"
                 disabled={enrichedItems.length === 0}
                 onClick={handleProceedToPayment}
-                className="w-full cursor-pointer rounded-sm bg-cobalt px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-cobalt-hover disabled:cursor-not-allowed disabled:bg-line-strong disabled:text-ink-subtle min-h-[44px]"
+                className="w-full inline-flex items-center justify-center gap-2 cursor-pointer rounded-xl bg-indigo-cta px-5 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover disabled:cursor-not-allowed disabled:bg-line-strong disabled:text-ink-subtle shadow-sm min-h-[46px]"
               >
-                Acheter
+                <CreditCard className="h-4 w-4" aria-hidden="true" />
+                <span>Acheter</span>
               </button>
             ) : (
               <div className="flex gap-2.5">
@@ -636,7 +788,7 @@ export function CartDrawer({
                     setErrorMsg('');
                     setStep('bag');
                   }}
-                  className="cursor-pointer rounded-sm border border-line bg-surface px-4 py-3 text-sm font-medium text-ink hover:border-line-strong min-h-[44px]"
+                  className="cursor-pointer rounded-xl border border-line bg-paper px-4 py-3 text-sm font-semibold text-navy hover:border-line-strong min-h-[46px]"
                 >
                   Retour
                 </button>
@@ -644,11 +796,11 @@ export function CartDrawer({
                   type="submit"
                   form="mm-checkout-form"
                   disabled={submitting}
-                  className="flex-1 cursor-pointer rounded-sm bg-cobalt px-5 py-3 text-sm font-medium text-white transition-colors hover:bg-cobalt-hover disabled:opacity-60 min-h-[44px]"
+                  className="flex-1 cursor-pointer rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover disabled:opacity-60 shadow-sm min-h-[46px]"
                 >
                   {submitting
                     ? 'Validation…'
-                    : `Valider (${formatMoney(amountDue, currency)})`}
+                    : `Valider la commande (${formatMoney(amountDue, currency)})`}
                 </button>
               </div>
             )}
