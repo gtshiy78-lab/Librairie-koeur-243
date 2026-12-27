@@ -14,6 +14,7 @@ import {
 import {
   ArrowRight,
   BookOpen,
+  Check,
   CheckCircle2,
   ClipboardList,
   Feather,
@@ -29,7 +30,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
 import { BookCover } from './components/BookCover';
@@ -39,7 +40,8 @@ import { CartDrawer } from './components/CartDrawer';
 import { ActivePage, Header } from './components/Header';
 import { OrdersPanel } from './components/OrdersPanel';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import { BOOKS, CATEGORIES, STORE_MEDIA } from './data/books';
+import heroLibrairieImg from './assets/images/hero_librairie_koeur_1798141870156.jpg';
+import { BOOKS, CATEGORIES } from './data/books';
 import {
   ADMIN_EMAIL,
   auth,
@@ -59,7 +61,7 @@ import {
   UserProfile,
 } from './types';
 import {
-  convertUsdToCdf,
+  convertCdfToUsd,
   formatMoney,
   generateSixDigitCode,
   normalizeName,
@@ -138,10 +140,29 @@ export default function App() {
   const [config, setConfig] = useState<PublicAppConfig>(FALLBACK_PUBLIC_CONFIG);
   const [activePage, setActivePage] = useState<ActivePage>('store');
 
-  const [cart, setCart] = useState<CartItem[]>(() => readStorage(STORAGE_KEYS.cart, []));
-  const [favorites, setFavorites] = useState<string[]>(() =>
-    readStorage(STORAGE_KEYS.favorites, []),
-  );
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    const stored = readStorage<Array<Partial<CartItem>>>(STORAGE_KEYS.cart, []);
+    const validIds = new Set(BOOKS.map((b) => b.id));
+    const seen = new Set<string>();
+    const deduped: CartItem[] = [];
+    for (const item of stored) {
+      if (!item?.bookId || !validIds.has(item.bookId) || seen.has(item.bookId)) continue;
+      seen.add(item.bookId);
+      const book = BOOKS.find((b) => b.id === item.bookId)!;
+      deduped.push({
+        bookId: book.id,
+        edition: 'Broché' as const,
+        unitPriceCdf: book.priceCdf,
+        unitPriceUsd: convertCdfToUsd(book.priceCdf, FALLBACK_PUBLIC_CONFIG.usdToCdfRate),
+      });
+    }
+    return deduped;
+  });
+  const [favorites, setFavorites] = useState<string[]>(() => {
+    const stored = readStorage<string[]>(STORAGE_KEYS.favorites, []);
+    const validIds = new Set(BOOKS.map((b) => b.id));
+    return stored.filter((id) => validIds.has(id));
+  });
 
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
   const [adminOrders, setAdminOrders] = useState<OrderRecord[]>([]);
@@ -156,6 +177,14 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authReason, setAuthReason] = useState<string | undefined>(undefined);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [addedFeedbackIds, setAddedFeedbackIds] = useState<Record<string, boolean>>({});
+  const [cartPulse, setCartPulse] = useState(false);
+  const addLockRef = useRef<Set<string>>(new Set());
+  const cartRef = useRef<CartItem[]>(cart);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
 
   // Persist cart & favorites locally so cart survives authentication
   useEffect(() => {
@@ -323,47 +352,58 @@ export default function App() {
     };
   }, [authReady, fbUser, isAdmin]);
 
-  const cartCount = useMemo(
-    () => cart.reduce((sum, item) => sum + item.quantity, 0),
-    [cart],
-  );
+  const cartCount = useMemo(() => cart.length, [cart]);
 
-  const handleAddToCart = (book: Book) => {
+  const handleAddToCart = useCallback((book: Book): boolean => {
+    if (addLockRef.current.has(book.id)) {
+      return false;
+    }
+    if (cartRef.current.some((item) => item.bookId === book.id)) {
+      showToast(`« ${book.title} » est déjà dans votre panier`);
+      return false;
+    }
+    addLockRef.current.add(book.id);
+    window.setTimeout(() => {
+      addLockRef.current.delete(book.id);
+    }, 350);
+
+    const nextItem: CartItem = {
+      bookId: book.id,
+      edition: 'Broché',
+      unitPriceCdf: book.priceCdf,
+      unitPriceUsd: convertCdfToUsd(book.priceCdf, config.usdToCdfRate),
+    };
     setCart((prev) => {
-      const idx = prev.findIndex((item) => item.bookId === book.id);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = { ...next[idx], quantity: next[idx].quantity + 1 };
-        return next;
-      }
-      return [
-        ...prev,
-        { bookId: book.id, edition: 'Broché', quantity: 1, unitPriceUsd: book.priceUsd },
-      ];
+      if (prev.some((item) => item.bookId === book.id)) return prev;
+      return [...prev, nextItem];
     });
-    showToast(`« ${book.title} » ajouté au panier`);
-  };
+    cartRef.current = [...cartRef.current, nextItem];
 
-  const handleUpdateQuantity = (
-    bookId: string,
-    edition: CartItem['edition'],
-    delta: number,
-  ) => {
-    setCart((prev) =>
-      prev
-        .map((item) =>
-          item.bookId === bookId && item.edition === edition
-            ? { ...item, quantity: item.quantity + delta }
-            : item,
-        )
-        .filter((item) => item.quantity > 0),
-    );
-  };
+    setAddedFeedbackIds((prev) => ({ ...prev, [book.id]: true }));
+    window.setTimeout(() => {
+      setAddedFeedbackIds((prev) => {
+        if (!prev[book.id]) return prev;
+        const copy = { ...prev };
+        delete copy[book.id];
+        return copy;
+      });
+    }, 1600);
+
+    setCartPulse(true);
+    window.setTimeout(() => setCartPulse(false), 400);
+
+    showToast(`« ${book.title} » ajouté au panier`);
+    return true;
+  }, [config.usdToCdfRate, showToast]);
 
   const handleRemoveItem = (bookId: string, edition: CartItem['edition']) => {
+    const book = BOOKS.find((b) => b.id === bookId);
     setCart((prev) =>
       prev.filter((item) => !(item.bookId === bookId && item.edition === edition)),
     );
+    if (book) {
+      showToast(`« ${book.title} » retiré du panier`);
+    }
   };
 
   const handleToggleFavorite = (bookId: string) => {
@@ -385,7 +425,9 @@ export default function App() {
     eventType: 'payment_instructions_sms' | 'validation_code_sms';
     orderId: string;
     recipientPhone: string;
-    message: string;
+    currency?: PaymentCurrency;
+    amountDue?: number;
+    message?: string;
   }) => {
     try {
       const token = await auth.currentUser?.getIdToken();
@@ -461,13 +503,13 @@ export default function App() {
     // Lock order and clear cart immediately
     setCart([]);
 
-    // Dispatch Macro 1: payment_instructions_sms
-    const smsText = `Librairie Koeur — Commande ${orderId}. Montant exact : ${formatMoney(params.amountDue, params.currency)}. Envoyez au ${config.beneficiaryPhone} (${config.beneficiaryName}) sous ${config.paymentWindowMinutes} min.`;
+    // Dispatch Macro 1: payment_instructions_sms (message constructed server-side)
     void dispatchClientSms({
       eventType: 'payment_instructions_sms',
       orderId,
       recipientPhone: params.payerPhone,
-      message: smsText,
+      currency: params.currency,
+      amountDue: params.amountDue,
     });
 
     showToast(`Commande ${orderId} créée et verrouillée`);
@@ -598,6 +640,71 @@ export default function App() {
         updatedAt: serverTimestamp(),
       });
 
+      // Immediately sync the confirmed order to the server mirror so PDF downloads work at once.
+      try {
+        const token = await auth.currentUser?.getIdToken();
+        if (token) {
+          const updatedList = adminOrders.map((o) =>
+            o.id === params.order.id
+              ? {
+                  ...o,
+                  status: 'confirmed' as const,
+                  codeValidated: false,
+                  validationCodeHash: codeHash,
+                  surplusAmount: surplus,
+                  netRefundAmount: netRefund,
+                }
+              : o,
+          );
+          if (!updatedList.some((o) => o.id === params.order.id)) {
+            updatedList.push({
+              ...params.order,
+              status: 'confirmed',
+              codeValidated: false,
+              validationCodeHash: codeHash,
+              surplusAmount: surplus,
+              netRefundAmount: netRefund,
+            });
+          }
+          await fetch('/api/admin/sync-orders', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              orders: updatedList.map((o) => ({
+                id: o.id,
+                userId: o.userId,
+                userEmail: o.userEmail,
+                userName: normalizeName(o.userName),
+                currency: o.currency,
+                subtotal: o.subtotal,
+                creditApplied: o.creditApplied,
+                amountDue: o.amountDue,
+                payerPhone: o.payerPhone,
+                ...(o.payerName ? { payerName: normalizeName(o.payerName) } : {}),
+                status: o.status,
+                expiresAtMs: o.expiresAtMs,
+                items: o.items.map((i) => ({
+                  bookId: i.bookId,
+                  title: i.title,
+                  unitPrice: i.unitPrice,
+                })),
+                surplusAmount: o.surplusAmount,
+                surplusChoice: o.surplusChoice,
+                refundStatus: o.refundStatus,
+                netRefundAmount: o.netRefundAmount,
+                codeValidated: Boolean(o.codeValidated),
+                ...(o.validationCodeHash ? { validationCodeHash: o.validationCodeHash } : {}),
+              })),
+            }),
+          });
+        }
+      } catch {
+        // Non-blocking sync; AdminDashboard listener also syncs.
+      }
+
       showToast(`Commande ${params.order.id} confirmée · Code généré : ${code}`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${params.order.id}`);
@@ -670,8 +777,8 @@ export default function App() {
         book.category.toLowerCase().includes(q)
       );
     });
-    if (sortBy === 'price_asc') return [...list].sort((a, b) => a.priceUsd - b.priceUsd);
-    if (sortBy === 'price_desc') return [...list].sort((a, b) => b.priceUsd - a.priceUsd);
+    if (sortBy === 'price_asc') return [...list].sort((a, b) => a.priceCdf - b.priceCdf);
+    if (sortBy === 'price_desc') return [...list].sort((a, b) => b.priceCdf - a.priceCdf);
     if (sortBy === 'newest') return [...list].sort((a, b) => b.year - a.year);
     return list;
   }, [activeFilter, searchQuery, sortBy, favorites]);
@@ -703,7 +810,9 @@ export default function App() {
 
   const renderBookCard = (book: Book, preferJacket = false) => {
     const isFav = favorites.includes(book.id);
-    const cdfPrice = convertUsdToCdf(book.priceUsd, config.usdToCdfRate);
+    const isInCart = cart.some((item) => item.bookId === book.id);
+    const justAdded = Boolean(addedFeedbackIds[book.id]);
+    const usdApprox = convertCdfToUsd(book.priceCdf, config.usdToCdfRate);
     return (
       <article
         key={book.id}
@@ -750,26 +859,41 @@ export default function App() {
             <div className="flex items-baseline justify-between gap-2 border-t border-line/80 pt-2.5 tabular-nums">
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <span className="text-[15px] font-extrabold text-navy">
-                  {formatMoney(cdfPrice, 'CDF')}
+                  {formatMoney(book.priceCdf, 'CDF')}
                 </span>
                 <span className="text-[11px] font-medium text-ink-subtle">
-                  {formatMoney(book.priceUsd, 'USD')}
+                  ≈ {formatMoney(usdApprox, 'USD')}
                 </span>
               </div>
-              {book.isTestPrice && (
-                <span className="text-[10px] font-semibold text-pending shrink-0">
-                  Prix test
-                </span>
-              )}
             </div>
 
             <button
               type="button"
               onClick={() => handleAddToCart(book)}
-              className="w-full inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-cobalt px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-cobalt-hover whitespace-nowrap min-h-[38px] shadow-xs"
+              className={`w-full inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-[0.97] whitespace-nowrap min-h-[38px] shadow-xs ${
+                justAdded
+                  ? 'bg-success text-white animate-btn-pop'
+                  : isInCart
+                    ? 'border border-success-border bg-success-soft text-success hover:bg-success-soft/80'
+                    : 'bg-cobalt text-white hover:bg-cobalt-hover'
+              }`}
             >
-              <Plus className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
-              <span>Ajouter</span>
+              {justAdded ? (
+                <>
+                  <Check className="h-3.5 w-3.5" strokeWidth={2.4} aria-hidden="true" />
+                  <span>Ajouté</span>
+                </>
+              ) : isInCart ? (
+                <>
+                  <Check className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
+                  <span>Dans le panier</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
+                  <span>Ajouter</span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -782,6 +906,7 @@ export default function App() {
       <Header
         activePage={activePage}
         cartCount={cartCount}
+        cartPulse={cartPulse}
         isAuthenticated={Boolean(fbUser)}
         isAdmin={isAdmin}
         onNavigate={setActivePage}
@@ -826,7 +951,7 @@ export default function App() {
             <section className="mx-auto max-w-[1280px] px-4 sm:px-8 pt-6 sm:pt-8">
               <div className="relative overflow-hidden rounded-2xl border border-line bg-navy shadow-[0_8px_28px_rgba(11,30,120,0.14)]">
                 <img
-                  src={STORE_MEDIA.hero}
+                  src={heroLibrairieImg}
                   alt="Librairie Kœur — livres numériques et littérature francophone"
                   referrerPolicy="no-referrer"
                   className="absolute inset-0 h-full w-full object-cover object-center opacity-60"
@@ -835,23 +960,19 @@ export default function App() {
                   aria-hidden="true"
                   className="absolute inset-0 bg-gradient-to-r from-[#07134e]/95 via-[#0b1e78]/82 to-[#0b1e78]/35"
                 />
-
                 <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 items-center gap-6 px-6 sm:px-10 py-9 sm:py-12">
                   <div className="lg:col-span-7 text-white">
                     <p className="font-tagline italic text-lg sm:text-xl text-[#fde047] tracking-wide">
                       Lire · Apprendre · Réussir
                     </p>
-
                     <h1 className="mt-2 font-editorial text-[clamp(1.95rem,4vw,3.15rem)] font-extrabold leading-[1.08] tracking-[-0.02em] text-white balance-text">
                       Découvrez notre collection
                     </h1>
-
                     <p className="mt-3 max-w-[48ch] text-sm sm:text-[15px] leading-[1.6] text-white/90">
                       Livres numériques PDF en République démocratique du Congo. Payez par Mobile
                       Money en CDF ou USD, recevez votre code à 6 chiffres et téléchargez en toute
                       sécurité.
                     </p>
-
                     <div className="mt-6 flex flex-wrap items-center gap-3">
                       <button
                         type="button"
@@ -860,21 +981,21 @@ export default function App() {
                             .getElementById('catalogue-section')
                             ?.scrollIntoView({ behavior: 'smooth' })
                         }
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover whitespace-nowrap min-h-[44px] shadow-md border border-white/15"
+                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-cta-hover active:scale-[0.97] whitespace-nowrap min-h-[44px] shadow-md border border-white/15"
                       >
                         <span>Explorer le catalogue</span>
                         <ArrowRight className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                       </button>
-
                       <button
                         type="button"
                         onClick={() => setCartOpen(true)}
-                        className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-white/15 backdrop-blur-xs border border-white/30 px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-white/25 whitespace-nowrap min-h-[44px]"
+                        className={`inline-flex cursor-pointer items-center gap-2 rounded-xl bg-white/15 backdrop-blur-xs border border-white/30 px-4 py-3 text-sm font-semibold text-white transition-all duration-150 hover:bg-white/25 active:scale-[0.97] whitespace-nowrap min-h-[44px] ${
+                          cartPulse ? 'animate-cart-bump' : ''
+                        }`}
                       >
                         <ShoppingBag className="h-4 w-4" strokeWidth={1.9} aria-hidden="true" />
                         <span>Panier ({cartCount})</span>
                       </button>
-
                       <PWAInstallButton />
                     </div>
                   </div>
@@ -909,7 +1030,7 @@ export default function App() {
               </div>
             </section>
 
-            {/* Category Quick-Filter Icon Tiles (Screen 1 reference) */}
+            {/* Category Icon Strip */}
             <section
               aria-label="Catégories du catalogue"
               className="mx-auto max-w-[1280px] px-4 sm:px-8 pt-6"
@@ -1051,20 +1172,21 @@ export default function App() {
                       {featuredBooks.map((book) => renderBookCard(book))}
                     </div>
                   </div>
-
-                  <div className="border-t border-line pt-10">
-                    <div className="mb-5 flex items-baseline justify-between gap-4">
-                      <h3 className="font-editorial text-xl sm:text-2xl font-bold text-navy">
-                        Autres titres numériques
-                      </h3>
-                      <span className="text-xs font-medium text-ink-subtle">
-                        Romans, essais, poésie &amp; jeunesse
-                      </span>
+                  {catalogBooks.length > 0 && (
+                    <div className="border-t border-line pt-10">
+                      <div className="mb-5 flex items-baseline justify-between gap-4">
+                        <h3 className="font-editorial text-xl sm:text-2xl font-bold text-navy">
+                          Autres titres numériques
+                        </h3>
+                        <span className="text-xs font-medium text-ink-subtle">
+                          Romans, essais, poésie &amp; jeunesse
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+                        {catalogBooks.map((book) => renderBookCard(book, true))}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-                      {catalogBooks.map((book) => renderBookCard(book, true))}
-                    </div>
-                  </div>
+                  )}
                 </div>
               )}
             </section>
@@ -1085,7 +1207,7 @@ export default function App() {
                 Librairie Kœur… Votre savoir, notre priorité !
               </p>
               <p className="mt-1 text-[11px] text-ink-subtle">
-                Vente sécurisée de livres numériques PDF en RDC · Créé par G-TSHIY Group
+                Vente sécurisée de livres numériques PDF en RDC
               </p>
             </div>
           </div>
@@ -1125,7 +1247,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActivePage('store')}
-          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.94] ${
             activePage === 'store' ? 'text-cobalt' : 'text-ink-subtle hover:text-navy'
           }`}
         >
@@ -1143,7 +1265,7 @@ export default function App() {
             }
             setActivePage('orders');
           }}
-          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
+          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.94] ${
             activePage === 'orders' ? 'text-cobalt' : 'text-ink-subtle hover:text-navy'
           }`}
         >
@@ -1154,12 +1276,16 @@ export default function App() {
         <button
           type="button"
           onClick={() => setCartOpen(true)}
-          className="cursor-pointer relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-ink-subtle hover:text-navy transition-colors"
+          className="cursor-pointer relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-ink-subtle hover:text-navy transition-all duration-150 active:scale-[0.94]"
         >
           <span className="relative inline-flex">
             <ShoppingBag className="h-4.5 w-4.5" strokeWidth={1.8} aria-hidden="true" />
             {cartCount > 0 && (
-              <span className="absolute -top-1.5 -right-2 inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-indigo-cta px-1 text-[10px] font-bold text-white tabular-nums">
+              <span
+                className={`absolute -top-1.5 -right-2 inline-flex min-w-[16px] h-4 items-center justify-center rounded-full bg-indigo-cta px-1 text-[10px] font-bold text-white tabular-nums ${
+                  cartPulse ? 'animate-cart-bump' : ''
+                }`}
+              >
                 {cartCount}
               </span>
             )}
@@ -1172,6 +1298,7 @@ export default function App() {
         book={selectedBook}
         usdToCdfRate={config.usdToCdfRate}
         isFavorite={selectedBook ? favorites.includes(selectedBook.id) : false}
+        isInCart={selectedBook ? cart.some((item) => item.bookId === selectedBook.id) : false}
         onClose={() => setSelectedBook(null)}
         onToggleFavorite={handleToggleFavorite}
         onAddToCart={handleAddToCart}
@@ -1189,7 +1316,6 @@ export default function App() {
           setAuthReason(msg);
           setAuthOpen(true);
         }}
-        onUpdateQuantity={handleUpdateQuantity}
         onRemoveItem={handleRemoveItem}
         onCreateLockedOrder={handleCreateLockedOrder}
         onGoToOrders={() => setActivePage('orders')}

@@ -101,13 +101,14 @@ export function AdminDashboard({
             items: o.items.map((i) => ({
               bookId: i.bookId,
               title: i.title,
-              quantity: i.quantity,
               unitPrice: i.unitPrice,
             })),
             surplusAmount: o.surplusAmount,
             surplusChoice: o.surplusChoice,
             refundStatus: o.refundStatus,
             netRefundAmount: o.netRefundAmount,
+            codeValidated: Boolean(o.codeValidated),
+            ...(o.validationCodeHash ? { validationCodeHash: o.validationCodeHash } : {}),
           })),
         }),
       });
@@ -151,8 +152,8 @@ export function AdminDashboard({
     let totalBooksSold = 0;
     for (const o of confirmed) {
       for (const item of o.items) {
-        totalBooksSold += item.quantity;
-        booksMap.set(item.title, (booksMap.get(item.title) || 0) + item.quantity);
+        totalBooksSold += 1;
+        booksMap.set(item.title, (booksMap.get(item.title) || 0) + 1);
       }
     }
 

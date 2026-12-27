@@ -107,18 +107,27 @@ service cloud.firestore {
         && isValidEmail(data.userEmail)
         && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 120
         && data.currency in ['USD', 'CDF']
-        && data.subtotal is number && data.subtotal > 0 && data.subtotal <= 50000000
+        && (
+          (data.currency == 'CDF' && data.subtotal >= 1000 && data.subtotal <= 50000000) ||
+          (data.currency == 'USD' && data.subtotal >= 0.30 && data.subtotal <= 50000)
+        )
         && data.creditApplied is number && data.creditApplied >= 0 && data.creditApplied <= data.subtotal
         && data.amountDue is number && data.amountDue >= 0 && data.amountDue <= data.subtotal
         && isValidPhone(data.payerPhone)
-        && (data.currency == 'CDF' || ('payerName' in data && data.payerName is string && data.payerName.size() >= 2 && data.payerName.size() <= 120))
-        && (!('payerName' in data) || (data.payerName is string && data.payerName.size() <= 120))
+        && (
+          (data.currency == 'USD' && 'payerName' in data && data.payerName is string && data.payerName.size() >= 2 && data.payerName.size() <= 120) ||
+          (data.currency == 'CDF' && (!('payerName' in data) || data.payerName == ''))
+        )
         && data.beneficiaryName is string && data.beneficiaryName.size() >= 1 && data.beneficiaryName.size() <= 100
         && isValidPhone(data.beneficiaryPhone)
         && data.status in ['pending_payment', 'needs_review', 'confirmed', 'expired']
         && data.expiresAtMs is number && data.expiresAtMs > 0
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 25
         && data.items[0] is map
+        && data.items[0].keys().hasAll(['bookId', 'title', 'unitPrice'])
+        && data.items[0].bookId is string && data.items[0].bookId.size() >= 1 && data.items[0].bookId.size() <= 128
+        && (!('quantity' in data.items[0]) || (data.items[0].quantity is int && data.items[0].quantity == 1))
+        && data.items[0].unitPrice is number && data.items[0].unitPrice > 0
         && data.codeValidated is bool
         && (!('validationCodeHash' in data) || (data.validationCodeHash is string && data.validationCodeHash.size() <= 128))
         && (!('submittedCodeHash' in data) || (data.submittedCodeHash is string && data.submittedCodeHash.size() <= 128))

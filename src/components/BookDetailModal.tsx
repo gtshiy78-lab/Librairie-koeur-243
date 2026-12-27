@@ -1,32 +1,36 @@
 import { Check, Heart, ShoppingBag, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Book } from '../types';
-import { convertUsdToCdf, formatMoney } from '../utils/crypto';
+import { convertCdfToUsd, formatMoney } from '../utils/crypto';
 import { BookCover } from './BookCover';
 
 interface BookDetailModalProps {
   book: Book | null;
   usdToCdfRate: number;
   isFavorite: boolean;
+  isInCart: boolean;
   onClose: () => void;
   onToggleFavorite: (bookId: string) => void;
-  onAddToCart: (book: Book) => void;
+  onAddToCart: (book: Book) => boolean;
 }
 
 export function BookDetailModal({
   book,
   usdToCdfRate,
   isFavorite,
+  isInCart,
   onClose,
   onToggleFavorite,
   onAddToCart,
 }: BookDetailModalProps) {
   const [activeTab, setActiveTab] = useState<'synopsis' | 'chapitres' | 'extrait'>('synopsis');
   const [justAdded, setJustAdded] = useState(false);
+  const addLockRef = useRef(false);
 
   useEffect(() => {
     setActiveTab('synopsis');
     setJustAdded(false);
+    addLockRef.current = false;
   }, [book?.id]);
 
   useEffect(() => {
@@ -45,9 +49,16 @@ export function BookDetailModal({
   if (!book) return null;
 
   const handleAdd = () => {
-    onAddToCart(book);
-    setJustAdded(true);
-    window.setTimeout(() => setJustAdded(false), 1500);
+    if (addLockRef.current) return;
+    addLockRef.current = true;
+    const added = onAddToCart(book);
+    if (added) {
+      setJustAdded(true);
+      window.setTimeout(() => setJustAdded(false), 1600);
+    }
+    window.setTimeout(() => {
+      addLockRef.current = false;
+    }, 350);
   };
 
   return (
@@ -150,10 +161,10 @@ export function BookDetailModal({
             <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-cobalt-border bg-cobalt-soft px-5 py-4 tabular-nums">
               <div>
                 <div className="text-2xl font-extrabold text-navy">
-                  {formatMoney(convertUsdToCdf(book.priceUsd, usdToCdfRate), 'CDF')}
+                  {formatMoney(book.priceCdf, 'CDF')}
                 </div>
                 <div className="text-xs font-medium text-ink-muted mt-0.5">
-                  ou {formatMoney(book.priceUsd, 'USD')}
+                  ou {formatMoney(convertCdfToUsd(book.priceCdf, usdToCdfRate), 'USD')}
                   {book.isTestPrice ? ' · Prix de test provisoire' : ''}
                 </div>
               </div>
@@ -166,12 +177,23 @@ export function BookDetailModal({
               <button
                 type="button"
                 onClick={handleAdd}
-                className="flex-1 inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-indigo-cta px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover min-h-[44px] whitespace-nowrap"
+                className={`flex-1 inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg px-6 py-3 text-sm font-semibold transition-all duration-150 active:scale-[0.97] min-h-[44px] whitespace-nowrap ${
+                  justAdded
+                    ? 'bg-success text-white animate-btn-pop'
+                    : isInCart
+                      ? 'border border-success-border bg-success-soft text-success hover:bg-success-soft/80'
+                      : 'bg-indigo-cta text-white hover:bg-indigo-cta-hover'
+                }`}
               >
                 {justAdded ? (
                   <>
+                    <Check className="h-4 w-4" strokeWidth={2.4} aria-hidden="true" />
+                    <span>Ajouté</span>
+                  </>
+                ) : isInCart ? (
+                  <>
                     <Check className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
-                    <span>Ajouté au panier</span>
+                    <span>Déjà dans le panier</span>
                   </>
                 ) : (
                   <>

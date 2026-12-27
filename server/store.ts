@@ -65,13 +65,14 @@ export interface MirroredOrder {
   items: Array<{
     bookId: string;
     title: string;
-    quantity: number;
     unitPrice: number;
   }>;
   surplusAmount?: number;
   surplusChoice?: 'none' | 'credit' | 'refund';
   refundStatus?: 'none' | 'pending' | 'completed';
   netRefundAmount?: number;
+  codeValidated?: boolean;
+  validationCodeHash?: string;
   createdAtIso?: string;
 }
 

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { PDFDocument } from 'pdf-lib';
 import { createApp } from '../server';
+import { getCanonicalBook, SERVER_CATALOG } from '../server/catalog';
 import { getServerConfig } from '../server/config';
 import { buildDailyReport, splitSmsIntoParts } from '../server/dailyReport';
 import {
@@ -22,6 +23,8 @@ import {
   verifySmsSender,
 } from '../server/smsParser';
 import { KoeurDurableStore, type MirroredOrder } from '../server/store';
+import { BOOKS } from '../src/data/books';
+import { convertCdfToUsd, formatMoney } from '../src/utils/crypto';
 
 const TEST_SECRET = 'test-macrodroid-secret-243';
 const BASE_TIME_MS = new Date('2026-12-26T14:00:00.000Z').getTime(); // 16:00 Africa/Lubumbashi
@@ -43,7 +46,6 @@ function makeOrder(overrides: Partial<MirroredOrder> = {}): MirroredOrder {
       {
         bookId: 'fleuve-memoire',
         title: 'Le Fleuve et la Memoire',
-        quantity: 1,
         unitPrice: 28500,
       },
     ],
@@ -93,18 +95,25 @@ function postJson(
   });
 }
 
-function getStatus(port: number, urlPath: string): Promise<number> {
+function getResponse(
+  port: number,
+  urlPath: string,
+): Promise<{ status: number; headers: http.IncomingHttpHeaders }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
       { hostname: '127.0.0.1', port, path: urlPath, method: 'GET' },
       (res) => {
         res.resume();
-        res.on('end', () => resolve(res.statusCode || 0));
+        res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers }));
       },
     );
     req.on('error', reject);
     req.end();
   });
+}
+
+function getStatus(port: number, urlPath: string): Promise<number> {
+  return getResponse(port, urlPath).then((r) => r.status);
 }
 
 describe('Librairie Koeur — Suite de verification complete (24 scenarios)', () => {
@@ -540,7 +549,7 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
           status: 'confirmed',
           surplusAmount: 1500,
           surplusChoice: 'credit',
-          items: [{ bookId: 'b1', title: 'Le Fleuve et la Memoire', quantity: 1, unitPrice: 28500 }],
+          items: [{ bookId: 'b1', title: 'Le Fleuve et la Memoire', unitPrice: 28500 }],
         }),
         makeOrder({
           id: 'LK-PAID-USD',
@@ -549,7 +558,7 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
           status: 'confirmed',
           refundStatus: 'completed',
           netRefundAmount: 2,
-          items: [{ bookId: 'b2', title: 'Nuits de Gombe', quantity: 1, unitPrice: 15 }],
+          items: [{ bookId: 'b2', title: 'Nuits de Gombe', unitPrice: 15 }],
         }),
       ],
       confirmations: [
@@ -748,5 +757,53 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
     const doc = await PDFDocument.load(bytes);
     assert.equal(doc.getPageCount(), 130);
     assert.match(doc.getTitle() || '', /Comment prier/);
+  });
+
+  it('25. En-tetes HTTP de securite presents sans X-Frame-Options ni X-Powered-By', async () => {
+    const res = await getResponse(port, '/api/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['x-content-type-options'], 'nosniff');
+    assert.equal(res.headers['referrer-policy'], 'strict-origin-when-cross-origin');
+    assert.equal(res.headers['permissions-policy'], 'camera=(), microphone=(), geolocation=()');
+    assert.equal(res.headers['x-frame-options'], undefined);
+    assert.equal(res.headers['x-powered-by'], undefined);
+  });
+
+  it('26. Routes privees protegees (401 sans jeton Firebase Auth)', async () => {
+    const adminStatus = await getStatus(port, '/api/admin/integration-status');
+    assert.equal(adminStatus, 401);
+
+    const ackRes = await postJson(port, '/api/admin/ack-confirmation', {
+      confirmationId: 'cnf_fake',
+    });
+    assert.equal(ackRes.status, 401);
+
+    const ticketRes = await postJson(port, '/api/downloads/ticket', {
+      orderId: 'LK-FAKE',
+      bookId: 'comment-prier',
+    });
+    assert.equal(ticketRes.status, 401);
+
+    const smsRes = await postJson(port, '/api/macrodroid/dispatch-client-sms', {
+      eventType: 'payment_instructions_sms',
+      orderId: 'LK-FAKE',
+      recipientPhone: '0991234567',
+      currency: 'CDF',
+      amountDue: 1000,
+    });
+    assert.equal(smsRes.status, 401);
+  });
+
+  it('27. Catalogue officiel unique : exactement 1 livre (Comment prier) a 1 000 FC', () => {
+    assert.equal(BOOKS.length, 1);
+    assert.equal(BOOKS[0].id, 'comment-prier');
+    assert.equal(BOOKS[0].title, 'Comment prier');
+    assert.equal(BOOKS[0].author, 'Dag Heward-Mills');
+    assert.equal(BOOKS[0].priceCdf, 1000);
+    assert.equal(Object.keys(SERVER_CATALOG).length, 1);
+    assert.equal(SERVER_CATALOG['comment-prier'].priceCdf, 1000);
+    assert.equal(getCanonicalBook('fleuve-memoire'), null);
+    assert.equal(convertCdfToUsd(1000, 2850), 0.35);
+    assert.equal(formatMoney(BOOKS[0].priceCdf, 'CDF'), '1 000 FC');
   });
 });

@@ -17,7 +17,7 @@ export interface DailyReportPayerUsd {
 
 export interface BookSalesSummary {
   title: string;
-  quantity: number;
+  salesCount: number;
   revenueCdf: number;
   revenueUsd: number;
 }
@@ -204,18 +204,18 @@ export function buildDailyReport(params: {
     for (const item of order.items || []) {
       const existing = bookMap.get(item.title) || {
         title: item.title,
-        quantity: 0,
+        salesCount: 0,
         revenueCdf: 0,
         revenueUsd: 0,
       };
-      existing.quantity += item.quantity;
+      existing.salesCount += 1;
       if (order.currency === 'CDF') {
-        existing.revenueCdf += item.unitPrice * item.quantity;
+        existing.revenueCdf += item.unitPrice;
       } else {
-        existing.revenueUsd += item.unitPrice * item.quantity;
+        existing.revenueUsd += item.unitPrice;
       }
       bookMap.set(item.title, existing);
-      totalBooksSold += item.quantity;
+      totalBooksSold += 1;
     }
   }
 
@@ -265,7 +265,7 @@ export function buildDailyReport(params: {
     `- Livres vendus: ${totalBooksSold}`,
     ...(booksSold.length > 0
       ? booksSold.map(
-          (b) => `- ${b.title} (x${b.quantity}) : CDF ${formatCdf(b.revenueCdf)} | USD ${formatUsd(b.revenueUsd)}`,
+          (b) => `- ${b.title} (${b.salesCount} vente(s)) : CDF ${formatCdf(b.revenueCdf)} | USD ${formatUsd(b.revenueUsd)}`,
         )
       : ['- Aucune vente de livre sur la periode']),
     `- Credits accordes: CDF ${formatCdf(creditsGrantedCdf)} | USD ${formatUsd(creditsGrantedUsd)}`,

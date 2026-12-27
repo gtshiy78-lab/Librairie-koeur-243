@@ -7,6 +7,7 @@ export type ActivePage = 'store' | 'orders' | 'admin';
 interface HeaderProps {
   activePage: ActivePage;
   cartCount: number;
+  cartPulse?: boolean;
   isAuthenticated: boolean;
   isAdmin: boolean;
   onNavigate: (page: ActivePage) => void;
@@ -18,6 +19,7 @@ interface HeaderProps {
 export function Header({
   activePage,
   cartCount,
+  cartPulse = false,
   isAuthenticated,
   isAdmin,
   onNavigate,
@@ -116,7 +118,9 @@ export function Header({
           <button
             type="button"
             onClick={onOpenCart}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-indigo-cta px-4 py-2 text-sm font-semibold text-white whitespace-nowrap shrink-0 transition-colors duration-150 hover:bg-indigo-cta-hover focus-visible:outline-2 focus-visible:outline-offset-2 tabular-nums min-h-[40px]"
+            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-indigo-cta px-4 py-2 text-sm font-semibold text-white whitespace-nowrap shrink-0 transition-all duration-150 hover:bg-indigo-cta-hover active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 tabular-nums min-h-[40px] ${
+              cartPulse ? 'animate-cart-bump' : ''
+            }`}
           >
             <ShoppingBag className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
             <span>{cartCount > 0 ? `Panier (${cartCount})` : 'Mon panier'}</span>

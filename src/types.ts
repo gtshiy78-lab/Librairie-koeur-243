@@ -58,6 +58,7 @@ export interface Book {
   isbn: string;
   format: string;
   language: string;
+  priceCdf: number;
   priceUsd: number;
   hardcoverPriceUsd?: number;
   isTestPrice?: boolean;
@@ -77,7 +78,7 @@ export interface Book {
 export interface CartItem {
   bookId: string;
   edition: EditionType;
-  quantity: number;
+  unitPriceCdf: number;
   unitPriceUsd: number;
 }
 
@@ -87,7 +88,6 @@ export interface OrderItemSnapshot {
   author: string;
   publisher: string;
   year: number;
-  quantity: number;
   unitPrice: number;
 }
 

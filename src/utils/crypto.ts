@@ -87,6 +87,12 @@ export function convertUsdToCdf(usd: number, rate: number): number {
   return Math.round((usd * rate) / 500) * 500;
 }
 
+export function convertCdfToUsd(cdf: number, rate: number): number {
+  if (!Number.isFinite(cdf) || cdf <= 0) return 0;
+  const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 2850;
+  return Math.max(0.01, Math.round((cdf / safeRate) * 100) / 100);
+}
+
 export function formatRemainingTime(msRemaining: number): string {
   const clamped = Math.max(0, Math.floor(msRemaining / 1000));
   const mins = Math.floor(clamped / 60);

@@ -4,8 +4,6 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
-  Minus,
-  Plus,
   Smartphone,
   Trash2,
   UserCheck,
@@ -21,7 +19,7 @@ import {
   UserProfile,
 } from '../types';
 import {
-  convertUsdToCdf,
+  convertCdfToUsd,
   formatMoney,
   formatRemainingTime,
   normalizeName,
@@ -39,7 +37,6 @@ interface CartDrawerProps {
   userProfile: UserProfile | null;
   onClose: () => void;
   onRequireAuth: (message: string) => void;
-  onUpdateQuantity: (bookId: string, edition: CartItem['edition'], delta: number) => void;
   onRemoveItem: (bookId: string, edition: CartItem['edition']) => void;
   onCreateLockedOrder: (params: {
     currency: PaymentCurrency;
@@ -54,7 +51,6 @@ interface CartDrawerProps {
       author: string;
       publisher: string;
       year: number;
-      quantity: number;
       unitPrice: number;
     }>;
   }) => Promise<OrderRecord>;
@@ -73,7 +69,6 @@ export function CartDrawer({
   userProfile,
   onClose,
   onRequireAuth,
-  onUpdateQuantity,
   onRemoveItem,
   onCreateLockedOrder,
   onGoToOrders,
@@ -88,6 +83,7 @@ export function CartDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [lockedOrder, setLockedOrder] = useState<OrderRecord | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
+  const [removingId, setRemovingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -130,20 +126,25 @@ export function CartDrawer({
   }, [open, step, lockedOrder, onExpireOrder]);
 
   const enrichedItems = useMemo(() => {
-    return items
-      .map((item) => {
-        const book = books.find((b) => b.id === item.bookId);
-        return book ? { ...item, book } : null;
-      })
-      .filter((entry): entry is CartItem & { book: Book } => entry !== null);
+    const seen = new Set<string>();
+    const result: Array<CartItem & { book: Book }> = [];
+    for (const item of items) {
+      if (seen.has(item.bookId)) continue;
+      const book = books.find((b) => b.id === item.bookId);
+      if (book) {
+        seen.add(item.bookId);
+        result.push({ ...item, book });
+      }
+    }
+    return result;
   }, [items, books]);
 
-  const subtotalUsd = enrichedItems.reduce(
-    (sum, item) => sum + item.unitPriceUsd * item.quantity,
+  const subtotalCdf = enrichedItems.reduce(
+    (sum, item) => sum + item.book.priceCdf,
     0,
   );
-  const subtotal =
-    currency === 'USD' ? subtotalUsd : convertUsdToCdf(subtotalUsd, config.usdToCdfRate);
+  const subtotalUsd = convertCdfToUsd(subtotalCdf, config.usdToCdfRate);
+  const subtotal = currency === 'CDF' ? subtotalCdf : subtotalUsd;
 
   const availableCredit =
     currency === 'USD'
@@ -210,11 +211,10 @@ export function CartDrawer({
           author: entry.book.author,
           publisher: entry.book.publisher,
           year: entry.book.year,
-          quantity: entry.quantity,
           unitPrice:
-            currency === 'USD'
-              ? entry.unitPriceUsd
-              : convertUsdToCdf(entry.unitPriceUsd, config.usdToCdfRate),
+            currency === 'CDF'
+              ? entry.book.priceCdf
+              : convertCdfToUsd(entry.book.priceCdf, config.usdToCdfRate),
         })),
       });
       setLockedOrder(created);
@@ -272,7 +272,7 @@ export function CartDrawer({
                     : 'Instructions de paiement'}
               </h2>
               <p className="text-xs text-ink-subtle tabular-nums">
-                {step === 'bag' && `${enrichedItems.reduce((s, i) => s + i.quantity, 0)} livre(s) sélectionné(s)`}
+                {step === 'bag' && `${enrichedItems.length} livre(s) sélectionné(s)`}
                 {step === 'payment' && 'La commande sera verrouillée après validation.'}
                 {step === 'instructions' && lockedOrder && `Commande ${lockedOrder.id}`}
               </p>
@@ -298,15 +298,19 @@ export function CartDrawer({
                     Votre panier est vide
                   </p>
                   <p className="mt-2 text-sm text-ink-muted">
-                    Sélectionnez un ou plusieurs livres PDF pour activer le bouton « Acheter ».
+                    Ajoutez « Comment prier » (1 000 FC) pour activer le bouton « Acheter ».
                   </p>
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {enrichedItems.map((entry) => (
+                  {enrichedItems.map((entry) => {
+                    const isRemoving = removingId === entry.bookId;
+                    return (
                     <div
-                      key={`${entry.bookId}-${entry.edition}`}
-                      className="flex gap-4 rounded-xl border border-line bg-surface p-3.5 shadow-[0_2px_8px_rgba(11,30,120,0.04)]"
+                      key={entry.bookId}
+                      className={`flex gap-4 rounded-xl border border-line bg-surface p-3.5 shadow-[0_2px_8px_rgba(11,30,120,0.04)] transition-all duration-200 ${
+                        isRemoving ? 'opacity-0 translate-x-3 scale-[0.98]' : 'opacity-100'
+                      }`}
                     >
                       <div className="w-16 shrink-0">
                         <BookCover book={entry.book} size="thumb" />
@@ -319,9 +323,17 @@ export function CartDrawer({
                             </h3>
                             <button
                               type="button"
+                              disabled={isRemoving}
                               aria-label={`Retirer ${entry.book.title}`}
-                              onClick={() => onRemoveItem(entry.bookId, entry.edition)}
-                              className="cursor-pointer rounded-lg p-1.5 text-ink-subtle hover:bg-[#fee2e2] hover:text-[#b91c1c] transition-colors shrink-0"
+                              onClick={() => {
+                                if (isRemoving) return;
+                                setRemovingId(entry.bookId);
+                                window.setTimeout(() => {
+                                  onRemoveItem(entry.bookId, entry.edition);
+                                  setRemovingId(null);
+                                }, 180);
+                              }}
+                              className="cursor-pointer rounded-lg p-1.5 text-ink-subtle hover:bg-[#fee2e2] hover:text-[#b91c1c] active:scale-[0.92] transition-all duration-150 shrink-0"
                             >
                               <Trash2 className="h-4 w-4" strokeWidth={1.7} />
                             </button>
@@ -331,44 +343,23 @@ export function CartDrawer({
                           </p>
                         </div>
 
-                        <div className="mt-3 flex items-center justify-between gap-3">
-                          <div className="inline-flex items-center rounded-lg border border-line bg-paper overflow-hidden">
-                            <button
-                              type="button"
-                              aria-label="Diminuer la quantité"
-                              onClick={() => onUpdateQuantity(entry.bookId, entry.edition, -1)}
-                              className="cursor-pointer h-8 w-8 inline-flex items-center justify-center text-navy hover:bg-cobalt-soft transition-colors"
-                            >
-                              <Minus className="h-3.5 w-3.5" />
-                            </button>
-                            <span className="px-3 text-xs font-bold text-navy tabular-nums">
-                              {entry.quantity}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label="Augmenter la quantité"
-                              onClick={() => onUpdateQuantity(entry.bookId, entry.edition, 1)}
-                              className="cursor-pointer h-8 w-8 inline-flex items-center justify-center text-navy hover:bg-cobalt-soft transition-colors"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-
+                        <div className="mt-3 flex items-center justify-end gap-3">
                           <div className="text-right tabular-nums">
                             <div className="text-sm font-bold text-navy">
-                              {formatMoney(
-                                convertUsdToCdf(entry.unitPriceUsd * entry.quantity, config.usdToCdfRate),
-                                'CDF',
-                              )}
+                              {formatMoney(entry.book.priceCdf, 'CDF')}
                             </div>
                             <div className="text-[11px] font-medium text-ink-subtle">
-                              {formatMoney(entry.unitPriceUsd * entry.quantity, 'USD')}
+                              {formatMoney(
+                                convertCdfToUsd(entry.book.priceCdf, config.usdToCdfRate),
+                                'USD',
+                              )}
                             </div>
                           </div>
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </>
@@ -412,7 +403,7 @@ export function CartDrawer({
                     </div>
                     <div className="text-right tabular-nums shrink-0">
                       <div className="text-sm font-bold text-navy">
-                        {formatMoney(convertUsdToCdf(subtotalUsd, config.usdToCdfRate), 'CDF')}
+                        {formatMoney(subtotalCdf, 'CDF')}
                       </div>
                     </div>
                   </button>
@@ -727,7 +718,7 @@ export function CartDrawer({
                   onClose();
                   onGoToOrders();
                 }}
-                className="w-full cursor-pointer rounded-xl bg-indigo-cta px-5 py-3.5 text-sm font-semibold text-white hover:bg-indigo-cta-hover transition-colors shadow-sm min-h-[46px]"
+                className="w-full cursor-pointer rounded-xl bg-indigo-cta px-5 py-3.5 text-sm font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.98] transition-all duration-150 shadow-sm min-h-[46px]"
               >
                 Suivre ma commande
               </button>
@@ -745,7 +736,7 @@ export function CartDrawer({
                   {step === 'bag' ? (
                     <>
                       <strong className="text-base font-extrabold text-navy block">
-                        {formatMoney(convertUsdToCdf(subtotalUsd, config.usdToCdfRate), 'CDF')}
+                        {formatMoney(subtotalCdf, 'CDF')}
                       </strong>
                       <span className="text-[11px] text-ink-subtle">
                         {formatMoney(subtotalUsd, 'USD')}
@@ -775,7 +766,7 @@ export function CartDrawer({
                 type="button"
                 disabled={enrichedItems.length === 0}
                 onClick={handleProceedToPayment}
-                className="w-full inline-flex items-center justify-center gap-2 cursor-pointer rounded-xl bg-indigo-cta px-5 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover disabled:cursor-not-allowed disabled:bg-line-strong disabled:text-ink-subtle shadow-sm min-h-[46px]"
+                className="w-full inline-flex items-center justify-center gap-2 cursor-pointer rounded-xl bg-indigo-cta px-5 py-3.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-cta-hover active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-line-strong disabled:text-ink-subtle shadow-sm min-h-[46px]"
               >
                 <CreditCard className="h-4 w-4" aria-hidden="true" />
                 <span>Acheter</span>
@@ -788,7 +779,7 @@ export function CartDrawer({
                     setErrorMsg('');
                     setStep('bag');
                   }}
-                  className="cursor-pointer rounded-xl border border-line bg-paper px-4 py-3 text-sm font-semibold text-navy hover:border-line-strong min-h-[46px]"
+                  className="cursor-pointer rounded-xl border border-line bg-paper px-4 py-3 text-sm font-semibold text-navy hover:border-line-strong active:scale-[0.97] transition-all duration-150 min-h-[46px]"
                 >
                   Retour
                 </button>
@@ -796,7 +787,7 @@ export function CartDrawer({
                   type="submit"
                   form="mm-checkout-form"
                   disabled={submitting}
-                  className="flex-1 cursor-pointer rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-indigo-cta-hover disabled:opacity-60 shadow-sm min-h-[46px]"
+                  className="flex-1 cursor-pointer rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-cta-hover active:scale-[0.98] disabled:opacity-60 shadow-sm min-h-[46px]"
                 >
                   {submitting
                     ? 'Validation…'

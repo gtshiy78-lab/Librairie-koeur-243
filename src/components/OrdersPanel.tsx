@@ -32,7 +32,7 @@ const STATUS_LABELS: Record<OrderRecord['status'], string> = {
 
 export function OrdersPanel({
   orders,
-  books,
+  books: _books,
   profile,
   onValidateCode,
   onChooseSurplus,
@@ -97,7 +97,6 @@ export function OrdersPanel({
   };
 
   const handleDownloadPdf = async (order: OrderRecord, bookId: string) => {
-    const book = books.find((b) => b.id === bookId);
     const snapshot = order.items.find((i) => i.bookId === bookId);
     if (!snapshot) return;
     setBusyId(`${order.id}-${bookId}`);
@@ -113,12 +112,6 @@ export function OrdersPanel({
         body: JSON.stringify({
           orderId: order.id,
           bookId: snapshot.bookId,
-          title: snapshot.title,
-          author: snapshot.author,
-          publisher: snapshot.publisher,
-          year: snapshot.year,
-          synopsis: book?.synopsis || '',
-          excerpt: book?.excerpt || '',
         }),
       });
       if (!res.ok) {
@@ -293,7 +286,7 @@ export function OrdersPanel({
                         <span className="font-bold text-navy">{item.title}</span>
                         <span className="text-ink-muted text-xs">
                           {' '}
-                          · {item.author} × {item.quantity} (PDF)
+                          · {item.author} (PDF)
                         </span>
                       </div>
 
@@ -302,7 +295,7 @@ export function OrdersPanel({
                           type="button"
                           disabled={busyId === `${order.id}-${item.bookId}`}
                           onClick={() => handleDownloadPdf(order, item.bookId)}
-                          className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-cta px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-cta-hover transition-colors whitespace-nowrap self-start sm:self-auto shadow-xs min-h-[36px]"
+                          className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-cta px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.97] transition-all duration-150 whitespace-nowrap self-start sm:self-auto shadow-xs min-h-[36px]"
                         >
                           <Download className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>
@@ -313,7 +306,7 @@ export function OrdersPanel({
                         </button>
                       ) : (
                         <span className="text-xs font-semibold text-ink-muted tabular-nums shrink-0">
-                          {formatMoney(item.unitPrice * item.quantity, order.currency)}
+                          {formatMoney(item.unitPrice, order.currency)}
                         </span>
                       )}
                     </li>

@@ -11,6 +11,7 @@ import {
   requireFirebaseAuth,
   requireMacrodroidSecret,
 } from './server/auth';
+import { getCanonicalBook } from './server/catalog';
 import {
   ADMIN_ALLOWLIST_EMAILS,
   DEFAULT_PUBLIC_CONFIG,
@@ -114,9 +115,11 @@ const MacrodroidConfirmSchema = z.object({
 
 const DispatchClientSmsSchema = z.object({
   eventType: z.enum(['payment_instructions_sms', 'validation_code_sms']),
-  orderId: z.string().min(1).max(128),
+  orderId: z.string().regex(/^LK-[A-Za-z0-9_-]{3,80}$/),
   recipientPhone: z.string().regex(/^0[0-9]{9}$/),
-  message: z.string().min(5).max(800),
+  currency: z.enum(['CDF', 'USD']).optional(),
+  amountDue: z.number().positive().max(50000000).optional(),
+  message: z.string().min(5).max(800).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -147,7 +150,6 @@ const SyncOrdersSchema = z.object({
           z.object({
             bookId: z.string().max(128),
             title: z.string().max(200),
-            quantity: z.number().int().positive(),
             unitPrice: z.number().nonnegative(),
           }),
         ),
@@ -155,10 +157,16 @@ const SyncOrdersSchema = z.object({
         surplusChoice: z.enum(['none', 'credit', 'refund']).optional(),
         refundStatus: z.enum(['none', 'pending', 'completed']).optional(),
         netRefundAmount: z.number().nonnegative().optional(),
+        codeValidated: z.boolean().optional(),
+        validationCodeHash: z.string().max(128).optional(),
         createdAtIso: z.string().max(80).optional(),
       }),
     )
     .max(500),
+});
+
+const AckConfirmationSchema = z.object({
+  confirmationId: z.string().min(1).max(128),
 });
 
 const ManualReconcileSchema = z.object({
@@ -177,17 +185,31 @@ const ManualReconcileSchema = z.object({
 const DownloadTicketSchema = z.object({
   orderId: z.string().min(1).max(128),
   bookId: z.string().min(1).max(128),
-  title: z.string().min(1).max(180),
-  author: z.string().min(1).max(140),
-  publisher: z.string().max(140).optional().default('Librairie Kœur'),
-  year: z.number().int().min(1900).max(2100).optional().default(2026),
-  synopsis: z.string().max(2500).optional().default(''),
-  excerpt: z.string().max(2500).optional().default(''),
+  validationCode: z.string().regex(/^[0-9]{6}$/).optional(),
 });
+
+function formatServerMoney(amount: number, currency: 'CDF' | 'USD'): string {
+  if (currency === 'USD') {
+    return `${amount.toFixed(2).replace('.', ',')} USD`;
+  }
+  return `${Math.round(amount).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} FC`;
+}
+
+function getClientIpKey(req: Request): string {
+  return String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+}
 
 export function createApp(store = new KoeurDurableStore()) {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', true);
+  app.use((_req: Request, res: Response, next) => {
+    // Do NOT set X-Frame-Options because the preview runs inside an iframe.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '512kb' }));
 
   // Defense-in-depth: never expose private book PDFs or raw upload folders via HTTP
@@ -222,6 +244,13 @@ export function createApp(store = new KoeurDurableStore()) {
    */
   app.post(
     '/api/macrodroid/confirm',
+    (req: Request, res: Response, next) => {
+      if (isRateLimited(`confirm_ip_${getClientIpKey(req)}`, 60)) {
+        res.status(429).json({ error: 'Trop de requêtes sur le webhook. Patientez une minute.' });
+        return;
+      }
+      next();
+    },
     requireMacrodroidSecret,
     (req: Request, res: Response) => {
       const parsedBody = MacrodroidConfirmSchema.safeParse(req.body);
@@ -382,7 +411,7 @@ export function createApp(store = new KoeurDurableStore()) {
     requireFirebaseAuth,
     async (req: AuthenticatedRequest, res: Response) => {
       const uid = req.authUser?.uid || 'unknown';
-      if (isRateLimited(`sms_${uid}`, 12)) {
+      if (isRateLimited(`sms_${uid}`, 5)) {
         res.status(429).json({ error: 'Trop de requêtes SMS en une minute. Veuillez patienter.' });
         return;
       }
@@ -393,16 +422,52 @@ export function createApp(store = new KoeurDurableStore()) {
         return;
       }
 
-      const { eventType, orderId, recipientPhone, message, metadata } = parsed.data;
+      const { eventType, orderId, recipientPhone, currency, amountDue, message, metadata } =
+        parsed.data;
       const cfg = getServerConfig();
 
       // Only verified admins can dispatch validation_code_sms
+      let finalMessage = '';
       if (eventType === 'validation_code_sms') {
         const email = req.authUser?.email?.toLowerCase() || '';
         if (!req.authUser?.emailVerified || !ADMIN_ALLOWLIST_EMAILS.includes(email)) {
           res.status(403).json({ error: 'Seule l’administration peut envoyer un code de validation.' });
           return;
         }
+        if (!message) {
+          res.status(400).json({ error: 'Message de validation requis.' });
+          return;
+        }
+        finalMessage = message;
+      } else {
+        // Prevent SMS relay abuse: NEVER forward arbitrary client-supplied SMS text.
+        // Deduplicate payment instructions SMS per orderId within recent outbound jobs.
+        const alreadySentForOrder = store
+          .getOutboundJobs(200)
+          .some(
+            (j) =>
+              j.eventType === 'payment_instructions_sms' &&
+              j.payload?.orderId === orderId &&
+              Date.now() - new Date(j.createdAt).getTime() < 60 * 60 * 1000,
+          );
+        if (alreadySentForOrder) {
+          res.status(200).json({
+            status: 'queued',
+            duplicateIgnored: true,
+            message: 'Instructions SMS déjà programmées pour cette commande.',
+          });
+          return;
+        }
+
+        const safeCurrency = currency || 'CDF';
+        const mirrored = store.getMirroredOrders().find((o) => o.id === orderId);
+        const authoritativeAmount = mirrored?.amountDue ?? amountDue;
+        const authoritativeCurrency = mirrored?.currency ?? safeCurrency;
+        if (!authoritativeAmount || authoritativeAmount <= 0) {
+          res.status(400).json({ error: 'Montant de commande manquant ou invalide.' });
+          return;
+        }
+        finalMessage = `Librairie Koeur — Commande ${orderId}. Montant exact : ${formatServerMoney(authoritativeAmount, authoritativeCurrency)}. Envoyez au ${DEFAULT_PUBLIC_CONFIG.beneficiaryPhone} (${DEFAULT_PUBLIC_CONFIG.beneficiaryName}) sous ${DEFAULT_PUBLIC_CONFIG.paymentWindowMinutes} min.`;
       }
 
       const payload: Record<string, unknown> = {
@@ -410,8 +475,8 @@ export function createApp(store = new KoeurDurableStore()) {
         macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.clientsEvents,
         orderId,
         recipientPhone,
-        message,
-        metadata: metadata || {},
+        message: finalMessage,
+        metadata: eventType === 'validation_code_sms' ? metadata || {} : {},
         sentAt: new Date().toISOString(),
       };
 
@@ -708,7 +773,12 @@ export function createApp(store = new KoeurDurableStore()) {
     '/api/admin/ack-confirmation',
     requireAdminAuth,
     (req: AuthenticatedRequest, res: Response) => {
-      const id = String(req.body?.confirmationId || '');
+      const parsed = AckConfirmationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Identifiant de confirmation invalide.' });
+        return;
+      }
+      const id = parsed.data.confirmationId;
       const updated = store.updateConfirmation(id, { acknowledged: true });
       if (!updated) {
         res.status(404).json({ error: 'Confirmation introuvable.' });
@@ -762,26 +832,85 @@ export function createApp(store = new KoeurDurableStore()) {
 
   /**
    * Issues a short-lived (2-minute) HMAC download ticket for authenticated verified purchases.
+   * Strictly checks canonical catalog allowlist, order ownership, confirmed payment state,
+   * and item inclusion on the server (never trusts client-supplied book metadata).
    */
   app.post(
     '/api/downloads/ticket',
     requireFirebaseAuth,
     (req: AuthenticatedRequest, res: Response) => {
+      if (!req.authUser) {
+        res.status(401).json({ error: 'Authentification requise.' });
+        return;
+      }
+      if (isRateLimited(`ticket_${req.authUser.uid}`, 10)) {
+        res.status(429).json({ error: 'Trop de demandes de téléchargement. Veuillez patienter.' });
+        return;
+      }
+
       const parsed = DownloadTicketSchema.safeParse(req.body);
-      if (!parsed.success || !req.authUser) {
+      if (!parsed.success) {
         res.status(400).json({ error: 'Paramètres de téléchargement invalides.' });
         return;
       }
+
+      const canonicalBook = getCanonicalBook(parsed.data.bookId);
+      if (!canonicalBook) {
+        res.status(404).json({ error: 'Livre introuvable dans le catalogue officiel.' });
+        return;
+      }
+
+      const isAdminCaller = Boolean(
+        req.authUser.emailVerified &&
+          ADMIN_ALLOWLIST_EMAILS.includes(req.authUser.email.toLowerCase()),
+      );
+
+      if (!isAdminCaller) {
+        const order = store.getMirroredOrders().find((o) => o.id === parsed.data.orderId);
+        if (!order || order.userId !== req.authUser.uid) {
+          res.status(403).json({
+            error: 'Commande introuvable ou non associée à votre compte.',
+          });
+          return;
+        }
+        if (order.status !== 'confirmed') {
+          res.status(403).json({
+            error: 'Le téléchargement est réservé aux commandes confirmées.',
+          });
+          return;
+        }
+        const ownsBook = order.items.some((item) => item.bookId === canonicalBook.id);
+        if (!ownsBook) {
+          res.status(403).json({
+            error: 'Ce livre ne figure pas dans la commande sélectionnée.',
+          });
+          return;
+        }
+        if (order.codeValidated === false && order.validationCodeHash) {
+          const submitted = parsed.data.validationCode
+            ? crypto.createHash('sha256').update(parsed.data.validationCode).digest('hex')
+            : '';
+          const a = Buffer.from(submitted, 'utf8');
+          const b = Buffer.from(order.validationCodeHash, 'utf8');
+          if (!submitted || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+            res.status(403).json({
+              error: 'Veuillez d’abord valider votre code à 6 chiffres reçu par SMS.',
+            });
+            return;
+          }
+        }
+      }
+
       const ticket = createDownloadTicket({
         uid: req.authUser.uid,
         orderId: parsed.data.orderId,
-        bookId: parsed.data.bookId,
-        title: parsed.data.title,
-        author: parsed.data.author,
-        publisher: parsed.data.publisher,
-        year: parsed.data.year,
-        synopsis: parsed.data.synopsis,
-        excerpt: parsed.data.excerpt,
+        bookId: canonicalBook.id,
+        title: canonicalBook.title,
+        author: canonicalBook.author,
+        publisher: canonicalBook.publisher,
+        year: canonicalBook.year,
+        synopsis: canonicalBook.synopsis,
+        excerpt: canonicalBook.excerpt,
         customerName: req.authUser.name,
         customerEmail: req.authUser.email,
       });
@@ -798,6 +927,10 @@ export function createApp(store = new KoeurDurableStore()) {
    * No public permanent PDF URLs are ever exposed.
    */
   app.get('/api/downloads/pdf', async (req: Request, res: Response) => {
+    if (isRateLimited(`pdf_${getClientIpKey(req)}`, 30)) {
+      res.status(429).json({ error: 'Trop de téléchargements simultanés. Veuillez patienter.' });
+      return;
+    }
     const ticketStr = String(req.query.ticket || '');
     const payload = verifyDownloadTicket(ticketStr);
     if (!payload) {
