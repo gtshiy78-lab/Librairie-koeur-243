@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import type { OutboundDeliveryStatus, OutboundSmsDiagnostics } from './macrodroidClient';
 import type { SenderVerificationStatus } from './smsParser';
 
 export type ConfirmationStatus =
@@ -38,11 +39,14 @@ export interface OutboundSmsJob {
   id: string;
   target: 'clients' | 'daily_report';
   eventType: string;
+  orderId?: string;
+  idempotencyKey?: string;
   recipientPhones: string[];
   payload: Record<string, unknown>;
-  status: 'sent' | 'queued' | 'failed';
+  status: OutboundDeliveryStatus;
   attempts: number;
   lastError?: string;
+  diagnostics?: OutboundSmsDiagnostics;
   reportDate?: string;
   smsPartsCount?: number;
   createdAt: string;

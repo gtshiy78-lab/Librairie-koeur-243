@@ -37,7 +37,7 @@ export function Header({
 
   return (
     <header className="sticky top-0 z-40 border-b border-line bg-surface/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between gap-8 px-4 sm:px-8">
+      <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between gap-2 sm:gap-4 lg:gap-8 px-3 sm:px-6 lg:px-8">
         {/* Zone 1: Brand lockup (one line, clean) */}
         <a
           href="#accueil"
@@ -45,16 +45,16 @@ export function Header({
             e.preventDefault();
             handleNav('store');
           }}
-          className="inline-flex items-center gap-2.5 text-[19px] sm:text-[21px] font-extrabold tracking-[-0.03em] text-navy whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4"
+          className="inline-flex min-w-0 items-center gap-2 sm:gap-2.5 text-[16px] min-[380px]:text-[18px] sm:text-[20px] lg:text-[21px] font-extrabold tracking-[-0.03em] text-navy whitespace-nowrap shrink focus-visible:outline-2 focus-visible:outline-offset-4"
         >
-          <BrandMark className="h-7 w-7 shrink-0" />
-          <span>Librairie Kœur</span>
+          <BrandMark className="h-6 w-6 sm:h-7 sm:w-7 shrink-0" />
+          <span className="truncate">Librairie Kœur</span>
         </a>
 
         {/* Zone 2: Clean single-line navigation links */}
         <nav
           aria-label="Navigation principale"
-          className="hidden md:flex items-center gap-7 text-sm font-medium text-ink-muted"
+          className="hidden md:flex items-center md:gap-4 lg:gap-7 md:text-[13px] lg:text-sm font-medium text-ink-muted"
         >
           <button
             type="button"
@@ -114,16 +114,25 @@ export function Header({
         </nav>
 
         {/* Zone 3: Single primary action (+ compact mobile menu toggle) */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={onOpenCart}
-            className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-indigo-cta px-4 py-2 text-sm font-semibold text-white whitespace-nowrap shrink-0 transition-all duration-150 hover:bg-indigo-cta-hover active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 tabular-nums min-h-[40px] ${
+            className={`inline-flex cursor-pointer items-center gap-1.5 sm:gap-2 rounded-lg bg-indigo-cta px-2.5 min-[380px]:px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white whitespace-nowrap shrink-0 transition-all duration-150 hover:bg-indigo-cta-hover active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 tabular-nums min-h-[40px] sm:min-h-[42px] ${
               cartPulse ? 'animate-cart-bump' : ''
             }`}
           >
-            <ShoppingBag className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
-            <span>{cartCount > 0 ? `Panier (${cartCount})` : 'Mon panier'}</span>
+            <ShoppingBag className="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+            <span>
+              {cartCount > 0 ? (
+                `Panier (${cartCount})`
+              ) : (
+                <>
+                  <span className="min-[410px]:hidden">Panier</span>
+                  <span className="hidden min-[410px]:inline">Mon panier</span>
+                </>
+              )}
+            </span>
           </button>
 
           <button
@@ -131,7 +140,7 @@ export function Header({
             aria-label={mobileMenuOpen ? 'Fermer le menu' : 'Ouvrir le menu'}
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="inline-flex md:hidden cursor-pointer h-10 w-10 items-center justify-center rounded-lg border border-line bg-surface text-navy transition-colors hover:border-line-strong"
+            className="inline-flex md:hidden cursor-pointer h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-lg border border-line bg-surface text-navy transition-colors hover:border-line-strong active:scale-[0.95]"
           >
             {mobileMenuOpen ? (
               <X className="h-5 w-5" strokeWidth={1.85} />
@@ -146,13 +155,15 @@ export function Header({
       {mobileMenuOpen && (
         <nav
           aria-label="Navigation mobile"
-          className="md:hidden border-t border-line bg-surface px-5 py-3 shadow-sm"
+          className="md:hidden border-t border-line bg-surface px-4 sm:px-6 py-2 shadow-sm"
         >
           <div className="flex flex-col divide-y divide-line">
             <button
               type="button"
               onClick={() => handleNav('store')}
-              className="py-3 text-left text-sm font-medium text-ink min-h-[44px]"
+              className={`py-3 text-left text-sm min-h-[48px] transition-colors ${
+                activePage === 'store' ? 'font-semibold text-cobalt' : 'font-medium text-ink'
+              }`}
             >
               Catalogue
             </button>
@@ -163,7 +174,9 @@ export function Header({
                 if (isAuthenticated) handleNav('orders');
                 else onOpenAuth();
               }}
-              className="py-3 text-left text-sm font-medium text-ink min-h-[44px]"
+              className={`py-3 text-left text-sm min-h-[48px] transition-colors ${
+                activePage === 'orders' ? 'font-semibold text-cobalt' : 'font-medium text-ink'
+              }`}
             >
               Mes commandes
             </button>
@@ -171,7 +184,9 @@ export function Header({
               <button
                 type="button"
                 onClick={() => handleNav('admin')}
-                className="py-3 text-left text-sm font-medium text-ink min-h-[44px]"
+                className={`py-3 text-left text-sm min-h-[48px] transition-colors ${
+                  activePage === 'admin' ? 'font-semibold text-cobalt' : 'font-medium text-ink'
+                }`}
               >
                 Administration
               </button>
@@ -183,7 +198,7 @@ export function Header({
                 if (isAuthenticated) onSignOut();
                 else onOpenAuth();
               }}
-              className="py-3 text-left text-sm font-medium text-ink min-h-[44px]"
+              className="py-3 text-left text-sm font-medium text-ink min-h-[48px]"
             >
               {isAuthenticated ? 'Déconnexion' : 'Connexion'}
             </button>

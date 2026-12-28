@@ -194,14 +194,37 @@ export interface AuditLogEntry {
   note: string;
 }
 
+export type OutboundDeliveryStatus =
+  | 'queued'
+  | 'webhook_dispatched'
+  | 'macrodroid_received'
+  | 'sms_sent'
+  | 'failed'
+  | 'sent';
+
+export interface OutboundSmsDiagnostics {
+  maskedPhone: string;
+  hasPhone: boolean;
+  hasSmsText: boolean;
+  smsTextLength: number;
+  idempotencyKey?: string;
+  orderId?: string;
+  httpStatus?: number;
+  responsePreview?: string;
+  phoneConfirmedAt?: string;
+  phoneError?: string;
+}
+
 export interface OutboundSmsJob {
   id: string;
   target: 'clients' | 'daily_report';
   eventType: string;
+  orderId?: string;
   recipientPhones: string[];
-  status: 'sent' | 'queued' | 'failed';
+  status: OutboundDeliveryStatus;
   attempts: number;
   lastError?: string;
+  diagnostics?: OutboundSmsDiagnostics;
   reportDate?: string;
   smsPartsCount?: number;
   createdAt: string;

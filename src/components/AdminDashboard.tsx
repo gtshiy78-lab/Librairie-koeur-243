@@ -378,16 +378,16 @@ export function AdminDashboard({
   };
 
   return (
-    <section className="mx-auto max-w-[1280px] px-5 sm:px-8 py-12 sm:py-16">
-      <div className="border-b border-line pb-5">
+    <section className="mx-auto max-w-[1280px] px-3.5 sm:px-6 lg:px-8 py-7 sm:py-10 lg:py-14">
+      <div className="border-b border-line pb-4 sm:pb-5">
         <p className="text-xs font-medium text-ink-muted">Espace réservé</p>
-        <h1 className="mt-1 font-editorial text-4xl font-semibold text-ink">
+        <h1 className="mt-1 font-editorial text-2xl sm:text-3xl lg:text-4xl font-semibold text-ink leading-tight">
           Administration — Librairie Kœur
         </h1>
       </div>
 
       {/* Tabs */}
-      <div className="mt-6 flex flex-wrap gap-1.5 border-b border-line pb-4">
+      <div className="mt-5 sm:mt-6 flex items-center gap-1.5 overflow-x-auto border-b border-line pb-3.5 -mx-3.5 px-3.5 sm:mx-0 sm:px-0 sm:flex-wrap">
         {(
           [
             ['overview', 'Synthèse'],
@@ -401,7 +401,7 @@ export function AdminDashboard({
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`cursor-pointer rounded-sm px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`cursor-pointer rounded-sm px-3.5 sm:px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
               tab === id
                 ? 'bg-ink text-white'
                 : 'border border-line bg-surface text-ink-muted hover:text-ink'
@@ -414,29 +414,29 @@ export function AdminDashboard({
 
       {/* Overview Tab */}
       {tab === 'overview' && (
-        <div className="mt-8 space-y-8">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-5">
-            <div className="border border-line bg-surface p-5">
+        <div className="mt-6 sm:mt-8 space-y-6 sm:space-y-8">
+          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-5">
+            <div className="border border-line bg-surface p-4 sm:p-5 min-w-0">
               <p className="text-xs text-ink-subtle">Encaissé CDF</p>
-              <p className="mt-2 font-editorial text-3xl font-semibold text-ink tabular-nums">
+              <p className="mt-2 font-editorial text-2xl sm:text-3xl font-semibold text-ink tabular-nums break-words">
                 {formatMoney(metrics.receivedCdf, 'CDF')}
               </p>
             </div>
-            <div className="border border-line bg-surface p-5">
+            <div className="border border-line bg-surface p-4 sm:p-5 min-w-0">
               <p className="text-xs text-ink-subtle">Encaissé USD</p>
-              <p className="mt-2 font-editorial text-3xl font-semibold text-ink tabular-nums">
+              <p className="mt-2 font-editorial text-2xl sm:text-3xl font-semibold text-ink tabular-nums break-words">
                 {formatMoney(metrics.receivedUsd, 'USD')}
               </p>
             </div>
-            <div className="border border-line bg-surface p-5">
+            <div className="border border-line bg-surface p-4 sm:p-5 min-w-0">
               <p className="text-xs text-ink-subtle">Livres vendus</p>
-              <p className="mt-2 font-editorial text-3xl font-semibold text-ink tabular-nums">
+              <p className="mt-2 font-editorial text-2xl sm:text-3xl font-semibold text-ink tabular-nums">
                 {metrics.totalBooksSold}
               </p>
             </div>
-            <div className="border border-line bg-surface p-5">
+            <div className="border border-line bg-surface p-4 sm:p-5 min-w-0">
               <p className="text-xs text-ink-subtle">En attente / Expirées</p>
-              <p className="mt-2 font-editorial text-3xl font-semibold text-ink tabular-nums">
+              <p className="mt-2 font-editorial text-2xl sm:text-3xl font-semibold text-ink tabular-nums">
                 {metrics.pending.length} / {metrics.expired.length}
               </p>
             </div>
@@ -476,25 +476,25 @@ export function AdminDashboard({
             <p className="text-sm text-ink-muted">Aucune commande enregistrée.</p>
           ) : (
             orders.map((order) => (
-              <div key={order.id} className="border border-line bg-surface p-5 space-y-4">
+              <div key={order.id} className="border border-line bg-surface p-4 sm:p-5 space-y-4">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-line pb-3">
-                  <div>
-                    <p className="text-sm font-semibold text-ink tabular-nums">
-                      {order.id} · {order.userName} ({order.userEmail})
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-ink tabular-nums break-words">
+                      <span className="break-all">{order.id}</span> · {order.userName} ({order.userEmail})
                     </p>
-                    <p className="text-xs text-ink-muted tabular-nums">
+                    <p className="text-xs text-ink-muted tabular-nums break-words mt-0.5">
                       Tél : {order.payerPhone}
                       {order.payerName ? ` · Titulaire USD : ${order.payerName}` : ''} · Devise :{' '}
                       {order.currency}
                     </p>
                   </div>
-                  <div className="text-sm font-semibold text-ink tabular-nums">
+                  <div className="text-sm font-semibold text-ink tabular-nums shrink-0">
                     {formatMoney(order.amountDue, order.currency)} · {order.status}
                   </div>
                 </div>
 
                 {order.status !== 'confirmed' && order.status !== 'expired' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                     <input
                       type="text"
                       placeholder="Réf. transaction (ex. CI26...)"
@@ -502,7 +502,7 @@ export function AdminDashboard({
                       onChange={(e) =>
                         setTxRefMap((p) => ({ ...p, [order.id]: e.target.value }))
                       }
-                      className="rounded-sm border border-line bg-paper px-3 py-2 text-xs text-ink"
+                      className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-base sm:text-xs text-ink min-h-[42px]"
                     />
                     <input
                       type="number"
@@ -512,7 +512,7 @@ export function AdminDashboard({
                       onChange={(e) =>
                         setAmountMap((p) => ({ ...p, [order.id]: e.target.value }))
                       }
-                      className="rounded-sm border border-line bg-paper px-3 py-2 text-xs text-ink tabular-nums"
+                      className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-base sm:text-xs text-ink tabular-nums min-h-[42px]"
                     />
                     <input
                       type="number"
@@ -522,7 +522,7 @@ export function AdminDashboard({
                       onChange={(e) =>
                         setFeeMap((p) => ({ ...p, [order.id]: e.target.value }))
                       }
-                      className="rounded-sm border border-line bg-paper px-3 py-2 text-xs text-ink tabular-nums"
+                      className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-base sm:text-xs text-ink tabular-nums min-h-[42px]"
                     />
                     <button
                       type="button"
@@ -535,7 +535,7 @@ export function AdminDashboard({
                           transferFee: Number(feeMap[order.id] || 0),
                         })
                       }
-                      className="cursor-pointer rounded-sm bg-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-cobalt-hover"
+                      className="w-full cursor-pointer rounded-sm bg-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-cobalt-hover min-h-[42px]"
                     >
                       Confirmer & envoyer code
                     </button>
@@ -543,7 +543,7 @@ export function AdminDashboard({
                 )}
 
                 {order.refundStatus === 'pending' && (
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 text-xs">
                     <span className="text-ink-muted">
                       Remboursement en attente (surplus :{' '}
                       {formatMoney(order.surplusAmount, order.currency)})
@@ -556,7 +556,7 @@ export function AdminDashboard({
                       onChange={(e) =>
                         setFeeMap((p) => ({ ...p, [order.id]: e.target.value }))
                       }
-                      className="w-36 rounded-sm border border-line bg-paper px-3 py-1.5 text-xs tabular-nums"
+                      className="w-full sm:w-36 rounded-sm border border-line bg-paper px-3 py-2 text-base sm:text-xs tabular-nums min-h-[40px]"
                     />
                     <button
                       type="button"
@@ -566,7 +566,7 @@ export function AdminDashboard({
                           Number(feeMap[order.id] ?? order.transferFee ?? 0),
                         )
                       }
-                      className="cursor-pointer rounded-sm bg-ink px-3.5 py-1.5 font-medium text-white hover:bg-cobalt"
+                      className="w-full sm:w-auto cursor-pointer rounded-sm bg-ink px-3.5 py-2 font-medium text-white hover:bg-cobalt min-h-[40px]"
                     >
                       Marquer remboursé
                     </button>
@@ -580,21 +580,21 @@ export function AdminDashboard({
 
       {/* MacroDroid Tab */}
       {tab === 'macrodroid' && (
-        <div className="mt-8 space-y-8">
-          <div className="border border-line bg-surface p-6 space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h2 className="font-editorial text-2xl font-semibold text-ink">
+        <div className="mt-6 sm:mt-8 space-y-6 sm:space-y-8">
+          <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+              <div className="min-w-0">
+                <h2 className="font-editorial text-xl sm:text-2xl font-semibold text-ink leading-tight">
                   État des intégrations MacroDroid
                 </h2>
-                <p className="text-xs text-ink-muted">
+                <p className="text-xs text-ink-muted mt-0.5">
                   Heure actuelle à Lubumbashi : {integration?.lubumbashiNow || '—'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => void fetchIntegrationStatus()}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-line px-3.5 py-2 text-xs font-medium text-ink hover:border-ink"
+                className="inline-flex w-full sm:w-auto cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-line px-3.5 py-2 text-xs font-medium text-ink hover:border-ink min-h-[40px] shrink-0"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingIntegration ? 'animate-spin' : ''}`} />
                 <span>Actualiser</span>
@@ -633,16 +633,16 @@ export function AdminDashboard({
               ))}
             </div>
 
-            <div className="border-t border-line pt-4 text-xs text-ink-muted space-y-1">
+            <div className="border-t border-line pt-4 text-xs text-ink-muted space-y-1 break-words">
               <p>
                 Endpoint de confirmation prévu :{' '}
-                <code className="text-ink font-medium">
+                <code className="text-ink font-medium break-all">
                   {integration?.confirmEndpointExpected || '/api/macrodroid/confirm'}
                 </code>
               </p>
               <p>
                 Événement rapport 18h :{' '}
-                <code className="text-ink font-medium">
+                <code className="text-ink font-medium break-all">
                   {integration?.dailyReportWebhookEvent || 'librairie_koeur_rapport'}
                 </code>
               </p>
@@ -655,13 +655,13 @@ export function AdminDashboard({
           </div>
 
           {/* Inbound confirmations */}
-          <div className="border border-line bg-surface p-6 space-y-4">
-            <h3 className="font-editorial text-2xl font-semibold text-ink">
+          <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
+            <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-ink">
               SMS Mobile Money reçus (Macro 3 &amp; 4)
             </h3>
             {!integration?.inboundConfirmations.length ? (
-              <p className="text-sm text-ink-muted">
-                Aucune confirmation reçue via <code>/api/macrodroid/confirm</code> pour le moment.
+              <p className="text-sm text-ink-muted break-words">
+                Aucune confirmation reçue via <code className="break-all">/api/macrodroid/confirm</code> pour le moment.
               </p>
             ) : (
               <div className="divide-y divide-line">
@@ -670,14 +670,14 @@ export function AdminDashboard({
                     key={cnf.id}
                     className="py-4 flex flex-col lg:flex-row lg:items-start justify-between gap-3 text-xs"
                   >
-                    <div className="space-y-1 max-w-3xl">
-                      <p className="font-medium text-ink tabular-nums">
+                    <div className="space-y-1 max-w-3xl min-w-0 break-words">
+                      <p className="font-medium text-ink tabular-nums break-words">
                         {cnf.transactionRef} · {formatMoney(cnf.amountReceived, cnf.currency)} ·{' '}
                         {cnf.payerName || 'NOM NON EXTRAIT'}
                         {cnf.payerPhone ? ` (${cnf.payerPhone})` : ''}
                       </p>
-                      <p className="text-ink-muted">{cnf.rawSms}</p>
-                      <p className="text-[11px] text-ink-subtle">
+                      <p className="text-ink-muted break-words">{cnf.rawSms}</p>
+                      <p className="text-[11px] text-ink-subtle break-words">
                         Statut :{' '}
                         <strong className="text-ink">
                           {cnf.reconciliationStatus || 'pending'}
@@ -744,20 +744,20 @@ export function AdminDashboard({
 
           {/* Audit Logs */}
           {Boolean(integration?.auditLogs?.length) && (
-            <div className="border border-line bg-surface p-6 space-y-4">
-              <h3 className="font-editorial text-2xl font-semibold text-ink">
+            <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
+              <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-ink">
                 Historique d&apos;audit des rapprochements
               </h3>
               <div className="divide-y divide-line text-xs">
                 {integration!.auditLogs!.slice(0, 20).map((log) => (
-                  <div key={log.id} className="py-2.5 flex justify-between gap-4">
-                    <div>
-                      <p className="font-medium text-ink">
+                  <div key={log.id} className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
+                    <div className="min-w-0 break-words">
+                      <p className="font-medium text-ink break-words">
                         {log.action}
                         {log.transactionRef ? ` · ${log.transactionRef}` : ''}
                         {log.newStatus ? ` → ${log.newStatus}` : ''}
                       </p>
-                      <p className="text-ink-muted mt-0.5">
+                      <p className="text-ink-muted mt-0.5 break-words">
                         {log.note} ({log.actor})
                       </p>
                     </div>
@@ -771,15 +771,15 @@ export function AdminDashboard({
           )}
 
           {/* Outbox Queue */}
-          <div className="border border-line bg-surface p-6 space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <h3 className="font-editorial text-2xl font-semibold text-ink">
+          <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+              <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-ink">
                 File d’envoi SMS sortants
               </h3>
               <button
                 type="button"
                 onClick={() => void handleRetryOutbox()}
-                className="cursor-pointer rounded-sm border border-line px-3.5 py-2 text-xs font-medium text-ink hover:border-ink"
+                className="w-full sm:w-auto cursor-pointer rounded-sm border border-line px-3.5 py-2 text-xs font-medium text-ink hover:border-ink min-h-[40px]"
               >
                 Relancer la file
               </button>
@@ -788,19 +788,57 @@ export function AdminDashboard({
               <p className="text-sm text-ink-muted">Aucun envoi en file.</p>
             ) : (
               <div className="divide-y divide-line text-xs">
-                {integration.outboundJobs.map((job) => (
-                  <div key={job.id} className="py-3 flex justify-between gap-4">
-                    <div>
-                      <p className="font-medium text-ink">
-                        {job.eventType} · {job.status} ({job.attempts} essai(s))
-                      </p>
-                      {job.lastError && <p className="text-ink-subtle mt-0.5">{job.lastError}</p>}
+                {integration.outboundJobs.map((job) => {
+                  const statusLabel =
+                    job.status === 'sms_sent'
+                      ? 'SMS envoyé (confirmé téléphone)'
+                      : job.status === 'macrodroid_received'
+                        ? 'Reçu par MacroDroid'
+                        : job.status === 'webhook_dispatched'
+                          ? 'Transmis au webhook (téléphone non confirmé)'
+                          : job.status === 'sent'
+                            ? 'Transmis (ancien statut)'
+                            : job.status === 'failed'
+                              ? 'Échec'
+                              : 'En file d’attente';
+                  const diag = job.diagnostics;
+                  return (
+                    <div key={job.id} className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1.5 sm:gap-4">
+                      <div className="min-w-0 break-words space-y-0.5">
+                        <p className="font-medium text-ink break-words">
+                          {job.eventType}
+                          {job.orderId ? ` · ${job.orderId}` : ''} ·{' '}
+                          <span
+                            className={
+                              job.status === 'sms_sent'
+                                ? 'text-success font-semibold'
+                                : job.status === 'failed'
+                                  ? 'text-[#b91c1c] font-semibold'
+                                  : 'text-cobalt font-semibold'
+                            }
+                          >
+                            {statusLabel}
+                          </span>{' '}
+                          ({job.attempts} essai(s))
+                        </p>
+                        {diag && (
+                          <p className="text-[11px] text-ink-muted break-words tabular-nums">
+                            Tél : {diag.maskedPhone} · phone: {diag.hasPhone ? 'OK' : 'ABSENT'} ·
+                            smsText: {diag.hasSmsText ? `OK (${diag.smsTextLength} car.)` : 'ABSENT'}
+                            {diag.httpStatus !== undefined ? ` · HTTP ${diag.httpStatus}` : ''}
+                            {diag.responsePreview ? ` · Réponse: "${diag.responsePreview}"` : ''}
+                          </p>
+                        )}
+                        {job.lastError && (
+                          <p className="text-[#b91c1c] mt-0.5 break-words">{job.lastError}</p>
+                        )}
+                      </div>
+                      <span className="text-ink-subtle tabular-nums shrink-0">
+                        {job.createdAt.slice(11, 19)}
+                      </span>
                     </div>
-                    <span className="text-ink-subtle tabular-nums shrink-0">
-                      {job.createdAt.slice(11, 19)}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -809,46 +847,46 @@ export function AdminDashboard({
 
       {/* Daily Reports Tab */}
       {tab === 'reports' && (
-        <div className="mt-8 space-y-6">
-          <div className="border border-line bg-surface p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <h2 className="font-editorial text-2xl font-semibold text-ink">
+        <div className="mt-6 sm:mt-8 space-y-6">
+          <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+              <div className="min-w-0">
+                <h2 className="font-editorial text-xl sm:text-2xl font-semibold text-ink leading-tight">
                   Rapport quotidien (18 h, heure de Lubumbashi)
                 </h2>
-                <p className="text-xs text-ink-muted">
-                  Contrat webhook : <code>librairie_koeur_rapport</code> — montants CDF puis USD
+                <p className="text-xs text-ink-muted mt-1 break-words">
+                  Contrat webhook : <code className="break-all">librairie_koeur_rapport</code> — montants CDF puis USD
                   séparés, envoyés aux numéros administrateurs configurés (1 ou 2).
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => void handleDispatchDailyReport()}
-                className="inline-flex cursor-pointer items-center gap-2 rounded-sm bg-cobalt px-4 py-2.5 text-xs font-medium text-white hover:bg-cobalt-hover whitespace-nowrap"
+                className="inline-flex w-full sm:w-auto cursor-pointer items-center justify-center gap-2 rounded-sm bg-cobalt px-4 py-2.5 text-xs font-medium text-white hover:bg-cobalt-hover whitespace-nowrap min-h-[44px] shrink-0"
               >
-                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>Générer et envoyer le rapport</span>
               </button>
             </div>
 
-            <pre className="whitespace-pre-wrap border border-line bg-paper p-4 text-xs text-ink leading-relaxed font-mono">
+            <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words border border-line bg-paper p-3 sm:p-4 text-[11px] sm:text-xs text-ink leading-relaxed font-mono">
               {buildDailyReport().summaryText}
             </pre>
           </div>
 
           {reports.length > 0 && (
-            <div className="border border-line bg-surface p-6 space-y-3">
+            <div className="border border-line bg-surface p-4 sm:p-6 space-y-3">
               <h3 className="font-editorial text-xl font-semibold text-ink">
                 Rapports archivés
               </h3>
               <div className="divide-y divide-line text-xs">
                 {reports.map((r) => (
-                  <div key={r.reportDate} className="py-3 flex justify-between gap-4 tabular-nums">
-                    <span className="font-medium text-ink">
+                  <div key={r.reportDate} className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4 tabular-nums">
+                    <span className="font-medium text-ink break-words">
                       {r.reportDate} · {r.totalBooksSold} livre(s) ·{' '}
                       {formatMoney(r.salesCdf, 'CDF')} | {formatMoney(r.salesUsd, 'USD')}
                     </span>
-                    <span className="text-ink-muted">{r.dispatchStatus}</span>
+                    <span className="text-ink-muted shrink-0">{r.dispatchStatus}</span>
                   </div>
                 ))}
               </div>
@@ -861,9 +899,9 @@ export function AdminDashboard({
       {tab === 'settings' && (
         <form
           onSubmit={(e) => void handleSaveSettingsSubmit(e)}
-          className="mt-8 max-w-2xl border border-line bg-surface p-6 space-y-4"
+          className="mt-6 sm:mt-8 max-w-2xl border border-line bg-surface p-4 sm:p-6 space-y-4"
         >
-          <h2 className="font-editorial text-2xl font-semibold text-ink">
+          <h2 className="font-editorial text-xl sm:text-2xl font-semibold text-ink">
             Paramètres configurables
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -873,7 +911,7 @@ export function AdminDashboard({
                 type="text"
                 value={beneficiaryName}
                 onChange={(e) => setBeneficiaryName(e.target.value)}
-                className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-sm text-ink"
+                className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink min-h-[44px]"
               />
             </div>
             <div>
@@ -885,7 +923,7 @@ export function AdminDashboard({
                 maxLength={10}
                 value={beneficiaryPhone}
                 onChange={(e) => setBeneficiaryPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-sm text-ink tabular-nums"
+                className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink tabular-nums min-h-[44px]"
               />
             </div>
           </div>
@@ -898,7 +936,7 @@ export function AdminDashboard({
               type="number"
               value={usdToCdfRate}
               onChange={(e) => setUsdToCdfRate(e.target.value)}
-              className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-sm text-ink tabular-nums"
+              className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink tabular-nums min-h-[44px]"
             />
           </div>
 
@@ -910,7 +948,7 @@ export function AdminDashboard({
               type="text"
               value={prefixesText}
               onChange={(e) => setPrefixesText(e.target.value)}
-              className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-sm text-ink tabular-nums"
+              className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink tabular-nums min-h-[44px]"
             />
           </div>
 
@@ -922,13 +960,13 @@ export function AdminDashboard({
               type="text"
               value={sendersText}
               onChange={(e) => setSendersText(e.target.value)}
-              className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-sm text-ink tabular-nums"
+              className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink tabular-nums min-h-[44px]"
             />
           </div>
 
           <button
             type="submit"
-            className="cursor-pointer rounded-sm bg-cobalt px-5 py-2.5 text-sm font-medium text-white hover:bg-cobalt-hover"
+            className="w-full sm:w-auto cursor-pointer rounded-sm bg-cobalt px-5 py-2.5 text-sm font-medium text-white hover:bg-cobalt-hover min-h-[44px]"
           >
             Enregistrer la configuration
           </button>

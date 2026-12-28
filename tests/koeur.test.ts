@@ -10,6 +10,13 @@ import { getCanonicalBook, SERVER_CATALOG } from '../server/catalog';
 import { getServerConfig } from '../server/config';
 import { buildDailyReport, splitSmsIntoParts } from '../server/dailyReport';
 import {
+  buildClientSmsPayload,
+  isAlreadyDispatchedStatus,
+  maskPhoneForLogs,
+  sanitizeResponsePreview,
+  validateClientSmsPayload,
+} from '../server/macrodroidClient';
+import {
   createDownloadTicket,
   generatePersonalizedPdf,
   hasPrivatePdf,
@@ -805,5 +812,187 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
     assert.equal(getCanonicalBook('fleuve-memoire'), null);
     assert.equal(convertCdfToUsd(1000, 2850), 0.35);
     assert.equal(formatMoney(BOOKS[0].priceCdf, 'CDF'), '1 000 FC');
+  });
+
+  it('28. Payload MacroDroid SMS clients : cles exactes phone (string zero initial) et smsText (UTF-8)', () => {
+    const built = buildClientSmsPayload({
+      phone: '0976774487',
+      smsText: 'Librairie Kœur — Commande LK-TEST-99. Montant exact : 1 000 FC. Envoyez sous 20 min.',
+      eventType: 'payment_instructions_sms',
+      macroId: 'librairie-koeur-events-v1',
+      orderId: 'LK-TEST-99',
+      jobId: 'job_test_99',
+    });
+
+    assert.equal(typeof built.phone, 'string');
+    assert.equal(built.phone, '0976774487');
+    assert.equal(built.phone.startsWith('0'), true);
+    assert.equal(typeof built.smsText, 'string');
+    assert.ok(built.smsText.includes('Librairie Kœur'));
+    assert.equal('recipientPhone' in built, false);
+    assert.equal('message' in built, false);
+    assert.equal(validateClientSmsPayload(built).ok, true);
+
+    assert.equal(validateClientSmsPayload({ phone: 976774487, smsText: 'Message valide' }).ok, false);
+    assert.equal(validateClientSmsPayload({ phone: '9767744870', smsText: 'Message valide' }).ok, false);
+    assert.equal(validateClientSmsPayload({ phone: '0976774487', smsText: '' }).ok, false);
+
+    assert.equal(maskPhoneForLogs('0976774487'), '09******87');
+    assert.equal(
+      sanitizeResponsePreview('OK https://trigger.macrodroid.com/0d946bf1-ec0c-4cbb-9d94-c78d5945ce35/librairie_koeur_sms'),
+      'OK [webhook-url]',
+    );
+  });
+
+  it('29. Deduplication & reprise SMS : bloque uniquement les jobs deja transmis/confirmes', () => {
+    assert.equal(isAlreadyDispatchedStatus('queued'), false);
+    assert.equal(isAlreadyDispatchedStatus('failed'), false);
+    assert.equal(isAlreadyDispatchedStatus('webhook_dispatched'), true);
+    assert.equal(isAlreadyDispatchedStatus('macrodroid_received'), true);
+    assert.equal(isAlreadyDispatchedStatus('sms_sent'), true);
+    assert.equal(isAlreadyDispatchedStatus('sent'), true);
+  });
+
+  it('30. Callback /api/macrodroid/sms-status : authentification et transitions de statut reelles', async () => {
+    // Seed a dispatched job into the same durable store via a dedicated app instance
+    const cbStorePath = path.join(tmpDir, 'cb_store.json');
+    const cbStore = new KoeurDurableStore(cbStorePath);
+    cbStore.addOutboundJob({
+      id: 'job_cb_1',
+      target: 'clients',
+      eventType: 'payment_instructions_sms',
+      orderId: 'LK-CB-1',
+      idempotencyKey: 'payment_instructions_sms:LK-CB-1',
+      recipientPhones: ['0976774487'],
+      payload: buildClientSmsPayload({
+        phone: '0976774487',
+        smsText: 'Librairie Kœur — Test callback',
+        eventType: 'payment_instructions_sms',
+        macroId: 'librairie-koeur-events-v1',
+        orderId: 'LK-CB-1',
+        jobId: 'job_cb_1',
+      }),
+      status: 'webhook_dispatched',
+      attempts: 1,
+      diagnostics: {
+        maskedPhone: '09******87',
+        hasPhone: true,
+        hasSmsText: true,
+        smsTextLength: 32,
+        idempotencyKey: 'payment_instructions_sms:LK-CB-1',
+        orderId: 'LK-CB-1',
+        httpStatus: 200,
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const cbApp = createApp(cbStore);
+    let cbServer!: http.Server;
+    let cbPort = 0;
+    await new Promise<void>((resolve) => {
+      cbServer = cbApp.listen(0, '127.0.0.1', () => {
+        const addr = cbServer.address();
+        cbPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    try {
+      const noSecret = await postJson(cbPort, '/api/macrodroid/sms-status', {
+        jobId: 'job_cb_1',
+        status: 'sms_sent',
+      });
+      assert.equal(noSecret.status, 401);
+
+      const wrongSecret = await postJson(
+        cbPort,
+        '/api/macrodroid/sms-status',
+        { jobId: 'job_cb_1', status: 'sms_sent' },
+        { 'x-macrodroid-secret': 'wrong-secret' },
+      );
+      assert.equal(wrongSecret.status, 403);
+
+      const recv = await postJson(
+        cbPort,
+        '/api/macrodroid/sms-status',
+        { jobId: 'job_cb_1', status: 'macrodroid_received' },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(recv.status, 200);
+      assert.equal(recv.data.status, 'macrodroid_received');
+
+      const sent = await postJson(
+        cbPort,
+        '/api/macrodroid/sms-status',
+        { jobId: 'job_cb_1', status: 'sms_sent' },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(sent.status, 200);
+      assert.equal(sent.data.status, 'sms_sent');
+
+      // Cannot downgrade sms_sent back to macrodroid_received
+      const downgrade = await postJson(
+        cbPort,
+        '/api/macrodroid/sms-status',
+        { jobId: 'job_cb_1', status: 'macrodroid_received' },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(downgrade.status, 200);
+      assert.equal(downgrade.data.status, 'sms_sent');
+    } finally {
+      await new Promise<void>((resolve) => cbServer.close(() => resolve()));
+    }
+  });
+
+  it('31. Simulation de reception rawBody UTF-8 par un webhook MacroDroid local', async () => {
+    let capturedRawBody = '';
+    let capturedContentType = '';
+    const receiver = http.createServer((req, res) => {
+      capturedContentType = String(req.headers['content-type'] || '');
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        capturedRawBody = Buffer.concat(chunks).toString('utf8');
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('OK');
+      });
+    });
+    let rxPort = 0;
+    await new Promise<void>((resolve) => {
+      receiver.listen(0, '127.0.0.1', () => {
+        const addr = receiver.address();
+        rxPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    try {
+      const payload = buildClientSmsPayload({
+        phone: '0976774487',
+        smsText: 'Librairie Kœur — Commande LK-SIM-1. Montant exact : 1 000 FC. Payez au 0962159170.',
+        eventType: 'payment_instructions_sms',
+        macroId: 'librairie-koeur-events-v1',
+        orderId: 'LK-SIM-1',
+        jobId: 'job_sim_1',
+      });
+      const resp = await fetch(`http://127.0.0.1:${rxPort}/librairie_koeur_sms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(resp.status, 200);
+      assert.match(capturedContentType, /application\/json.*utf-8/i);
+
+      const parsed = JSON.parse(capturedRawBody) as Record<string, unknown>;
+      assert.equal(typeof parsed.phone, 'string');
+      assert.equal(parsed.phone, '0976774487');
+      assert.equal(typeof parsed.smsText, 'string');
+      assert.equal(
+        parsed.smsText,
+        'Librairie Kœur — Commande LK-SIM-1. Montant exact : 1 000 FC. Payez au 0962159170.',
+      );
+    } finally {
+      await new Promise<void>((resolve) => receiver.close(() => resolve()));
+    }
   });
 });

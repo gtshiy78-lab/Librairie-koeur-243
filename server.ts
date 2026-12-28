@@ -20,6 +20,13 @@ import {
 } from './server/config';
 import { buildDailyReport, getLubumbashiNow } from './server/dailyReport';
 import {
+  buildClientSmsPayload,
+  isAlreadyDispatchedStatus,
+  maskPhoneForLogs,
+  sanitizeResponsePreview,
+  validateClientSmsPayload,
+} from './server/macrodroidClient';
+import {
   createDownloadTicket,
   generatePersonalizedPdf,
   verifyDownloadTicket,
@@ -57,24 +64,44 @@ function isRateLimited(key: string, maxPerMinute = 10): boolean {
 }
 
 // --- Helpers ---
+interface WebhookDispatchResult {
+  ok: boolean;
+  attempts: number;
+  httpStatus?: number;
+  responsePreview?: string;
+  error?: string;
+}
+
 async function dispatchWebhookWithRetry(
   url: string,
   payload: Record<string, unknown>,
   secret: string,
   maxAttempts = 3,
-): Promise<{ ok: boolean; attempts: number; error?: string }> {
+): Promise<WebhookDispatchResult> {
   const safety = isSafeWebhookUrl(url);
   if (!safety.ok) {
     return { ok: false, attempts: 0, error: safety.reason };
   }
 
+  let bodyJson: string;
+  try {
+    bodyJson = JSON.stringify(payload);
+  } catch {
+    return { ok: false, attempts: 0, error: 'Impossible de sérialiser le corps JSON.' };
+  }
+
   let lastError = 'Erreur réseau';
+  let lastStatus: number | undefined;
+  let lastPreview: string | undefined;
+
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 8000);
+      timeout = setTimeout(() => controller.abort(), 8000);
       const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
+        'Content-Type': 'application/json; charset=utf-8',
+        Accept: 'application/json, text/plain, */*',
       };
       if (secret) {
         headers['x-macrodroid-secret'] = secret;
@@ -82,22 +109,51 @@ async function dispatchWebhookWithRetry(
       const response = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify(payload),
+        body: bodyJson,
         signal: controller.signal,
       });
-      clearTimeout(timeout);
-      if (response.ok) {
-        return { ok: true, attempts: attempt };
+      lastStatus = response.status;
+      try {
+        const rawText = await response.text();
+        lastPreview = sanitizeResponsePreview(rawText, 160);
+      } catch {
+        lastPreview = '';
       }
-      lastError = `HTTP ${response.status}`;
+      if (response.ok) {
+        return {
+          ok: true,
+          attempts: attempt,
+          httpStatus: lastStatus,
+          responsePreview: lastPreview,
+        };
+      }
+      lastError = `HTTP ${response.status}${lastPreview ? ` — ${lastPreview}` : ''}`;
+      // Do not retry deterministic 4xx rejections (except 408 / 429)
+      if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+        return {
+          ok: false,
+          attempts: attempt,
+          httpStatus: lastStatus,
+          responsePreview: lastPreview,
+          error: lastError,
+        };
+      }
     } catch (err) {
       lastError = err instanceof Error ? err.message : 'Erreur de connexion';
+    } finally {
+      if (timeout) clearTimeout(timeout);
     }
     if (attempt < maxAttempts) {
       await new Promise((r) => setTimeout(r, 400 * attempt));
     }
   }
-  return { ok: false, attempts: maxAttempts, error: lastError };
+  return {
+    ok: false,
+    attempts: maxAttempts,
+    httpStatus: lastStatus,
+    responsePreview: lastPreview,
+    error: lastError,
+  };
 }
 
 // --- Validation Schemas ---
@@ -121,6 +177,14 @@ const DispatchClientSmsSchema = z.object({
   amountDue: z.number().positive().max(50000000).optional(),
   message: z.string().min(5).max(800).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+const MacrodroidSmsStatusSchema = z.object({
+  jobId: z.string().min(3).max(80).optional(),
+  orderId: z.string().regex(/^LK-[A-Za-z0-9_-]{3,80}$/).optional(),
+  event: z.enum(['payment_instructions_sms', 'validation_code_sms']).optional(),
+  status: z.enum(['macrodroid_received', 'sms_sent', 'failed']),
+  error: z.string().max(240).optional(),
 });
 
 const DailyReportSchema = z.object({
@@ -404,7 +468,81 @@ export function createApp(store = new KoeurDurableStore()) {
   );
 
   /**
+   * Optional phone-side callback from MacroDroid ("Librairie Kœur - SMS clients")
+   * to confirm real device receipt or real SIM SMS send/failure.
+   * Protected by shared secret header "x-macrodroid-secret".
+   */
+  app.post(
+    '/api/macrodroid/sms-status',
+    (req: Request, res: Response, next) => {
+      if (isRateLimited(`sms_status_ip_${getClientIpKey(req)}`, 60)) {
+        res.status(429).json({ error: 'Trop de requêtes de statut SMS.' });
+        return;
+      }
+      next();
+    },
+    requireMacrodroidSecret,
+    (req: Request, res: Response) => {
+      const parsed = MacrodroidSmsStatusSchema.safeParse(req.body);
+      if (!parsed.success || (!parsed.data.jobId && !parsed.data.orderId)) {
+        res.status(400).json({ error: 'Statut SMS MacroDroid invalide (jobId ou orderId requis).' });
+        return;
+      }
+      const { jobId, orderId, event, status, error } = parsed.data;
+      const targetJob = store.getAllOutboundJobs().find((j) => {
+        if (jobId && j.id === jobId) return true;
+        if (orderId && (j.orderId === orderId || j.payload?.orderId === orderId)) {
+          return event ? j.eventType === event : j.target === 'clients';
+        }
+        return false;
+      });
+      if (!targetJob) {
+        res.status(404).json({ error: 'Demande SMS introuvable.' });
+        return;
+      }
+      // Never downgrade a confirmed sms_sent back to macrodroid_received
+      const nextStatus =
+        targetJob.status === 'sms_sent' && status === 'macrodroid_received'
+          ? 'sms_sent'
+          : status;
+      const sanitizedError = error ? sanitizeResponsePreview(error, 200) : undefined;
+      store.updateOutboundJob(targetJob.id, {
+        status: nextStatus,
+        lastError: nextStatus === 'failed' ? sanitizedError || 'Échec signalé par le téléphone MacroDroid.' : undefined,
+        diagnostics: {
+          maskedPhone:
+            targetJob.diagnostics?.maskedPhone ||
+            maskPhoneForLogs(String(targetJob.payload?.phone || targetJob.recipientPhones[0] || '')),
+          hasPhone: Boolean(targetJob.diagnostics?.hasPhone ?? targetJob.payload?.phone),
+          hasSmsText: Boolean(targetJob.diagnostics?.hasSmsText ?? targetJob.payload?.smsText),
+          smsTextLength:
+            targetJob.diagnostics?.smsTextLength ??
+            String(targetJob.payload?.smsText || '').length,
+          idempotencyKey: targetJob.idempotencyKey,
+          orderId: targetJob.orderId,
+          httpStatus: targetJob.diagnostics?.httpStatus,
+          responsePreview: targetJob.diagnostics?.responsePreview,
+          phoneConfirmedAt: new Date().toISOString(),
+          ...(sanitizedError ? { phoneError: sanitizedError } : {}),
+        },
+        updatedAt: new Date().toISOString(),
+      });
+      store.appendAuditLog({
+        id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+        at: new Date().toISOString(),
+        actor: 'macrodroid_phone',
+        action: 'client_sms_status_callback',
+        orderId: targetJob.orderId,
+        note: `Job ${targetJob.id} -> ${nextStatus}${sanitizedError ? ` (${sanitizedError})` : ''}`,
+      });
+      res.json({ ok: true, jobId: targetJob.id, status: nextStatus });
+    },
+  );
+
+  /**
    * Dispatches MacroDroid client SMS webhook (payment instructions or 6-digit validation code).
+   * Always sends canonical JSON keys expected by MacroDroid: "phone" (string preserving leading 0)
+   * and "smsText" (UTF-8 string). Never claims SMS sent merely because the webhook returned HTTP 2xx.
    */
   app.post(
     '/api/macrodroid/dispatch-client-sms',
@@ -418,19 +556,29 @@ export function createApp(store = new KoeurDurableStore()) {
 
       const parsed = DispatchClientSmsSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Données SMS invalides.' });
+        res.status(400).json({ error: 'Données SMS invalides (numéro 10 chiffres commençant par 0 requis).' });
         return;
       }
 
       const { eventType, orderId, recipientPhone, currency, amountDue, message, metadata } =
         parsed.data;
       const cfg = getServerConfig();
+      const email = req.authUser?.email?.toLowerCase() || '';
+      const isAdminCaller = Boolean(
+        req.authUser?.emailVerified && ADMIN_ALLOWLIST_EMAILS.includes(email),
+      );
+      const idempotencyKey = `${eventType}:${orderId}`;
+
+      const mirrored = store.getMirroredOrders().find((o) => o.id === orderId);
+      if (mirrored && !isAdminCaller && mirrored.userId !== uid) {
+        res.status(403).json({ error: 'Cette commande ne vous appartient pas.' });
+        return;
+      }
 
       // Only verified admins can dispatch validation_code_sms
       let finalMessage = '';
       if (eventType === 'validation_code_sms') {
-        const email = req.authUser?.email?.toLowerCase() || '';
-        if (!req.authUser?.emailVerified || !ADMIN_ALLOWLIST_EMAILS.includes(email)) {
+        if (!isAdminCaller) {
           res.status(403).json({ error: 'Seule l’administration peut envoyer un code de validation.' });
           return;
         }
@@ -438,56 +586,78 @@ export function createApp(store = new KoeurDurableStore()) {
           res.status(400).json({ error: 'Message de validation requis.' });
           return;
         }
-        finalMessage = message;
+        finalMessage = message.trim();
       } else {
         // Prevent SMS relay abuse: NEVER forward arbitrary client-supplied SMS text.
-        // Deduplicate payment instructions SMS per orderId within recent outbound jobs.
-        const alreadySentForOrder = store
-          .getOutboundJobs(200)
-          .some(
-            (j) =>
-              j.eventType === 'payment_instructions_sms' &&
-              j.payload?.orderId === orderId &&
-              Date.now() - new Date(j.createdAt).getTime() < 60 * 60 * 1000,
-          );
-        if (alreadySentForOrder) {
-          res.status(200).json({
-            status: 'queued',
-            duplicateIgnored: true,
-            message: 'Instructions SMS déjà programmées pour cette commande.',
-          });
-          return;
-        }
-
         const safeCurrency = currency || 'CDF';
-        const mirrored = store.getMirroredOrders().find((o) => o.id === orderId);
         const authoritativeAmount = mirrored?.amountDue ?? amountDue;
         const authoritativeCurrency = mirrored?.currency ?? safeCurrency;
         if (!authoritativeAmount || authoritativeAmount <= 0) {
           res.status(400).json({ error: 'Montant de commande manquant ou invalide.' });
           return;
         }
-        finalMessage = `Librairie Koeur — Commande ${orderId}. Montant exact : ${formatServerMoney(authoritativeAmount, authoritativeCurrency)}. Envoyez au ${DEFAULT_PUBLIC_CONFIG.beneficiaryPhone} (${DEFAULT_PUBLIC_CONFIG.beneficiaryName}) sous ${DEFAULT_PUBLIC_CONFIG.paymentWindowMinutes} min.`;
+        finalMessage = `Librairie Kœur — Commande ${orderId}. Montant exact : ${formatServerMoney(authoritativeAmount, authoritativeCurrency)}. Envoyez au ${DEFAULT_PUBLIC_CONFIG.beneficiaryPhone} (${DEFAULT_PUBLIC_CONFIG.beneficiaryName}) sous ${DEFAULT_PUBLIC_CONFIG.paymentWindowMinutes} min.`;
       }
 
-      const payload: Record<string, unknown> = {
-        event: eventType,
+      // Deduplicate ONLY jobs that already succeeded at webhook/phone level so failed/queued jobs can retry cleanly.
+      const existingDispatchedJob = store.getOutboundJobs(250).find((j) => {
+        if (j.eventType !== eventType) return false;
+        const sameOrder = j.idempotencyKey === idempotencyKey || j.payload?.orderId === orderId;
+        if (!sameOrder) return false;
+        if (!isAlreadyDispatchedStatus(j.status)) return false;
+        return Date.now() - new Date(j.createdAt).getTime() < 60 * 60 * 1000;
+      });
+      if (existingDispatchedJob) {
+        res.status(200).json({
+          status:
+            existingDispatchedJob.status === 'sent'
+              ? 'webhook_dispatched'
+              : existingDispatchedJob.status,
+          jobId: existingDispatchedJob.id,
+          duplicateIgnored: true,
+          message: 'Demande SMS déjà transmise pour cette commande.',
+        });
+        return;
+      }
+
+      const jobId = `job_${crypto.randomBytes(6).toString('hex')}`;
+      const payload = buildClientSmsPayload({
+        phone: recipientPhone,
+        smsText: finalMessage,
+        eventType,
         macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.clientsEvents,
         orderId,
-        recipientPhone,
-        message: finalMessage,
+        jobId,
         metadata: eventType === 'validation_code_sms' ? metadata || {} : {},
-        sentAt: new Date().toISOString(),
+      });
+
+      const payloadCheck = validateClientSmsPayload(payload);
+      if (!payloadCheck.ok) {
+        res.status(400).json({ error: payloadCheck.error || 'Charge utile SMS invalide.' });
+        return;
+      }
+
+      const maskedPhone = maskPhoneForLogs(payload.phone);
+      const baseDiagnostics = {
+        maskedPhone,
+        hasPhone: true,
+        hasSmsText: true,
+        smsTextLength: payload.smsText.length,
+        idempotencyKey,
+        orderId,
       };
 
       const job: OutboundSmsJob = {
-        id: `job_${crypto.randomBytes(6).toString('hex')}`,
+        id: jobId,
         target: 'clients',
         eventType,
-        recipientPhones: [recipientPhone],
+        orderId,
+        idempotencyKey,
+        recipientPhones: [payload.phone],
         payload,
         status: 'queued',
         attempts: 0,
+        diagnostics: baseDiagnostics,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
@@ -495,10 +665,14 @@ export function createApp(store = new KoeurDurableStore()) {
       if (!cfg.macrodroidWebhookClientsUrl) {
         job.lastError = 'MACRODROID_WEBHOOK_CLIENTS_URL non configurée (mis en file d’attente).';
         store.addOutboundJob(job);
+        console.info(
+          `[MacroDroid SMS] queued job=${job.id} event=${eventType} order=${orderId} phone=${maskedPhone} hasPhone=true hasSmsText=true len=${payload.smsText.length} reason=missing_webhook_url`,
+        );
         res.status(202).json({
           status: 'queued',
           jobId: job.id,
-          message: 'SMS mis en file d’attente (URL MacroDroid clients à configurer).',
+          diagnostics: baseDiagnostics,
+          message: 'Commande enregistrée. Demande SMS en attente (URL MacroDroid à configurer).',
         });
         return;
       }
@@ -509,18 +683,29 @@ export function createApp(store = new KoeurDurableStore()) {
         cfg.macrodroidWebhookSecret,
       );
       job.attempts = result.attempts;
-      job.status = result.ok ? 'sent' : 'failed';
+      // HTTP 2xx from trigger.macrodroid.com only proves webhook acceptance, NOT actual phone SMS send.
+      job.status = result.ok ? 'webhook_dispatched' : 'failed';
       job.lastError = result.error;
+      job.diagnostics = {
+        ...baseDiagnostics,
+        ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
+        ...(result.responsePreview !== undefined ? { responsePreview: result.responsePreview } : {}),
+      };
       job.updatedAt = new Date().toISOString();
       store.addOutboundJob(job);
+
+      console.info(
+        `[MacroDroid SMS] ${job.status} job=${job.id} event=${eventType} order=${orderId} phone=${maskedPhone} hasPhone=true hasSmsText=true len=${payload.smsText.length} http=${result.httpStatus ?? 'ERR'} attempts=${result.attempts}`,
+      );
 
       res.status(result.ok ? 200 : 202).json({
         status: job.status,
         jobId: job.id,
         attempts: job.attempts,
+        diagnostics: job.diagnostics,
         message: result.ok
-          ? 'SMS transmis à MacroDroid.'
-          : 'Échec temporaire : SMS conservé dans la file de réessai.',
+          ? 'Demande SMS transmise au webhook MacroDroid (envoi sur le téléphone en attente de confirmation).'
+          : 'Échec de transmission au webhook : demande conservée dans la file de réessai.',
       });
     },
   );
@@ -645,7 +830,7 @@ export function createApp(store = new KoeurDurableStore()) {
           smsText: String(payload.smsText),
           smsParts: built.smsParts,
           adminPhones: cfg.adminPhones,
-          dispatchStatus: job.status,
+          dispatchStatus: result.ok ? 'sent' : 'failed',
           createdAt: new Date().toISOString(),
         },
         result.ok,
@@ -761,7 +946,36 @@ export function createApp(store = new KoeurDurableStore()) {
         provisionalMacroIds: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds,
         storeStats: store.getStats(),
         inboundConfirmations: store.getConfirmations(100),
-        outboundJobs: store.getOutboundJobs(100),
+        outboundJobs: store.getOutboundJobs(100).map((job) => {
+          const phoneValue = String(job.payload?.phone || job.payload?.recipientPhone || job.recipientPhones[0] || '');
+          const textValue = String(job.payload?.smsText || job.payload?.message || '');
+          return {
+            id: job.id,
+            target: job.target,
+            eventType: job.eventType,
+            orderId: job.orderId || (typeof job.payload?.orderId === 'string' ? job.payload.orderId : undefined),
+            recipientPhones: job.recipientPhones.map((p) => maskPhoneForLogs(p)),
+            status: job.status,
+            attempts: job.attempts,
+            lastError: job.lastError,
+            diagnostics: {
+              maskedPhone: job.diagnostics?.maskedPhone || maskPhoneForLogs(phoneValue),
+              hasPhone: Boolean(job.payload?.phone),
+              hasSmsText: Boolean(job.payload?.smsText),
+              smsTextLength: job.diagnostics?.smsTextLength ?? textValue.length,
+              idempotencyKey: job.idempotencyKey,
+              orderId: job.orderId || (typeof job.payload?.orderId === 'string' ? job.payload.orderId : undefined),
+              httpStatus: job.diagnostics?.httpStatus,
+              responsePreview: job.diagnostics?.responsePreview,
+              phoneConfirmedAt: job.diagnostics?.phoneConfirmedAt,
+              phoneError: job.diagnostics?.phoneError,
+            },
+            reportDate: job.reportDate,
+            smsPartsCount: job.smsPartsCount,
+            createdAt: job.createdAt,
+            updatedAt: job.updatedAt,
+          };
+        }),
         dailyReports: store.getDailyReports(30),
         auditLogs: store.getAuditLogs(100),
         lastScheduledDailyReportDate: store.getLastScheduledDailyReportDate(),
@@ -805,23 +1019,76 @@ export function createApp(store = new KoeurDurableStore()) {
       let retried = 0;
       let succeeded = 0;
       for (const job of store.getAllOutboundJobs()) {
-        if (job.status === 'sent') continue;
+        // Never retry jobs already accepted by MacroDroid webhook or confirmed sent by the phone.
+        if (isAlreadyDispatchedStatus(job.status)) continue;
         const url =
           job.target === 'clients'
             ? cfg.macrodroidWebhookClientsUrl
             : cfg.macrodroidWebhookDailyReportUrl;
         if (!url) continue;
+
+        let retryPayload: Record<string, unknown> = job.payload;
+        if (job.target === 'clients') {
+          const phone = String(job.payload?.phone || job.payload?.recipientPhone || job.recipientPhones[0] || '');
+          const smsText = String(job.payload?.smsText || job.payload?.message || '');
+          const orderId = String(job.orderId || job.payload?.orderId || 'LK-RETRY');
+          if (job.eventType === 'payment_instructions_sms' || job.eventType === 'validation_code_sms') {
+            retryPayload = buildClientSmsPayload({
+              phone,
+              smsText,
+              eventType: job.eventType,
+              macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.clientsEvents,
+              orderId,
+              jobId: job.id,
+              metadata: (job.payload?.metadata as Record<string, unknown>) || {},
+            });
+          }
+          const check = validateClientSmsPayload({
+            phone: retryPayload.phone,
+            smsText: retryPayload.smsText,
+          });
+          if (!check.ok) {
+            store.updateOutboundJob(job.id, {
+              status: 'failed',
+              lastError: check.error,
+              updatedAt: new Date().toISOString(),
+            });
+            continue;
+          }
+        }
+
         retried++;
         const resCall = await dispatchWebhookWithRetry(
           url,
-          job.payload,
+          retryPayload,
           cfg.macrodroidWebhookSecret,
           2,
         );
+        const nextStatus = resCall.ok
+          ? job.target === 'clients'
+            ? 'webhook_dispatched'
+            : 'sent'
+          : 'failed';
         store.updateOutboundJob(job.id, {
+          payload: retryPayload,
           attempts: job.attempts + resCall.attempts,
-          status: resCall.ok ? 'sent' : 'failed',
+          status: nextStatus,
           lastError: resCall.error,
+          diagnostics:
+            job.target === 'clients'
+              ? {
+                  maskedPhone: maskPhoneForLogs(String(retryPayload.phone || '')),
+                  hasPhone: true,
+                  hasSmsText: true,
+                  smsTextLength: String(retryPayload.smsText || '').length,
+                  idempotencyKey: job.idempotencyKey,
+                  orderId: job.orderId,
+                  ...(resCall.httpStatus !== undefined ? { httpStatus: resCall.httpStatus } : {}),
+                  ...(resCall.responsePreview !== undefined
+                    ? { responsePreview: resCall.responsePreview }
+                    : {}),
+                }
+              : job.diagnostics,
           updatedAt: new Date().toISOString(),
         });
         if (resCall.ok) succeeded++;
@@ -1024,7 +1291,7 @@ function startDailyReportScheduler(store: KoeurDurableStore) {
             smsText: built.smsText,
             smsParts: built.smsParts,
             adminPhones: cfg.adminPhones,
-            dispatchStatus: job.status,
+            dispatchStatus: resCall.ok ? 'sent' : 'failed',
             createdAt: new Date().toISOString(),
           },
           resCall.ok,

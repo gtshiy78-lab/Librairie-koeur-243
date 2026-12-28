@@ -29,9 +29,9 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-paper flex items-center justify-center p-6">
-          <div className="max-w-md w-full border border-line bg-surface p-8 text-center">
-            <h1 className="font-editorial text-3xl font-semibold text-ink">
+        <div className="min-h-screen bg-paper flex items-center justify-center p-4 sm:p-6">
+          <div className="max-w-md w-full rounded-2xl border border-line bg-surface p-6 sm:p-8 text-center">
+            <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-ink">
               Interruption momentanée
             </h1>
             <p className="mt-3 text-sm text-ink-muted leading-relaxed">
@@ -41,7 +41,7 @@ export class ErrorBoundary extends Component<Props, State> {
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="mt-6 cursor-pointer rounded-sm bg-cobalt px-5 py-2.5 text-sm font-medium text-white hover:bg-cobalt-hover transition-colors"
+              className="mt-6 w-full sm:w-auto cursor-pointer rounded-sm bg-cobalt px-5 py-3 text-sm font-medium text-white hover:bg-cobalt-hover transition-colors min-h-[44px]"
             >
               Recharger l’application
             </button>

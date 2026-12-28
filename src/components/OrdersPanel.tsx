@@ -141,35 +141,35 @@ export function OrdersPanel({
   ];
 
   return (
-    <section className="mx-auto max-w-[1100px] px-5 sm:px-8 py-10 sm:py-14">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-5 pb-6 border-b border-line">
-        <div>
-          <h1 className="font-editorial text-3xl sm:text-4xl font-bold text-navy">
+    <section className="mx-auto max-w-[1100px] px-3.5 sm:px-6 lg:px-8 py-7 sm:py-10 lg:py-12">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-5 pb-5 sm:pb-6 border-b border-line">
+        <div className="min-w-0">
+          <h1 className="font-editorial text-2xl sm:text-3xl lg:text-4xl font-bold text-navy leading-tight">
             Mes commandes
           </h1>
-          <p className="mt-1.5 text-sm text-ink-muted">
+          <p className="mt-1.5 text-xs sm:text-sm text-ink-muted leading-relaxed">
             Suivez vos paiements Mobile Money, validez votre code à 6 chiffres et téléchargez vos
             PDF nominatifs.
           </p>
         </div>
 
         {/* Credits summary cards — CDF first */}
-        <div className="flex gap-3 tabular-nums">
-          <div className="rounded-xl border border-success-border bg-success-soft px-4 py-2.5 min-w-[128px]">
+        <div className="grid grid-cols-2 sm:flex gap-2.5 sm:gap-3 tabular-nums w-full md:w-auto shrink-0">
+          <div className="rounded-xl border border-success-border bg-success-soft px-3 sm:px-4 py-2.5 min-w-0 sm:min-w-[132px]">
             <p className="flex items-center gap-1.5 text-[11px] font-semibold text-success">
-              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Crédit CDF</span>
+              <Wallet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Crédit CDF</span>
             </p>
-            <p className="mt-0.5 text-base font-extrabold text-navy">
+            <p className="mt-0.5 text-sm sm:text-base font-extrabold text-navy break-words">
               {formatMoney(profile?.creditCdf || 0, 'CDF')}
             </p>
           </div>
-          <div className="rounded-xl border border-cobalt-border bg-cobalt-soft px-4 py-2.5 min-w-[116px]">
+          <div className="rounded-xl border border-cobalt-border bg-cobalt-soft px-3 sm:px-4 py-2.5 min-w-0 sm:min-w-[120px]">
             <p className="flex items-center gap-1.5 text-[11px] font-semibold text-cobalt">
-              <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Crédit USD</span>
+              <Wallet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Crédit USD</span>
             </p>
-            <p className="mt-0.5 text-base font-extrabold text-navy">
+            <p className="mt-0.5 text-sm sm:text-base font-extrabold text-navy break-words">
               {formatMoney(profile?.creditUsd || 0, 'USD')}
             </p>
           </div>
@@ -177,13 +177,13 @@ export function OrdersPanel({
       </div>
 
       {/* Filter tabs matching Screen 10 */}
-      <div className="mt-6 flex flex-wrap items-center gap-2">
+      <div className="mt-5 sm:mt-6 flex items-center gap-2 overflow-x-auto pb-1 -mx-3.5 px-3.5 sm:mx-0 sm:px-0 sm:flex-wrap">
         {filterTabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setFilter(tab.id)}
-            className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[36px] ${
+            className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
               filter === tab.id
                 ? 'bg-navy text-white shadow-xs'
                 : 'border border-line bg-surface text-ink-muted hover:text-navy'
@@ -227,12 +227,12 @@ export function OrdersPanel({
             return (
               <article
                 key={order.id}
-                className="rounded-2xl border border-line bg-surface p-5 sm:p-6 space-y-4 shadow-[0_2px_10px_rgba(11,30,120,0.05)]"
+                className="rounded-2xl border border-line bg-surface p-4 sm:p-6 space-y-4 shadow-[0_2px_10px_rgba(11,30,120,0.05)]"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-line pb-4">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-ink-subtle tabular-nums">
-                      <span className="font-bold text-navy">#{order.id}</span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-subtle tabular-nums">
+                      <span className="font-bold text-navy break-all">{order.id}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-medium text-ink-muted">{order.currency}</span>
                       <span aria-hidden="true">·</span>
@@ -240,7 +240,7 @@ export function OrdersPanel({
                       {order.payerName && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="font-medium text-ink">{order.payerName}</span>
+                          <span className="font-medium text-ink break-words">{order.payerName}</span>
                         </>
                       )}
                     </div>
@@ -282,7 +282,7 @@ export function OrdersPanel({
                       key={`${order.id}-${item.bookId}`}
                       className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl bg-paper px-3.5 py-2.5 text-sm"
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 break-words">
                         <span className="font-bold text-navy">{item.title}</span>
                         <span className="text-ink-muted text-xs">
                           {' '}
@@ -295,9 +295,9 @@ export function OrdersPanel({
                           type="button"
                           disabled={busyId === `${order.id}-${item.bookId}`}
                           onClick={() => handleDownloadPdf(order, item.bookId)}
-                          className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-cta px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.97] transition-all duration-150 whitespace-nowrap self-start sm:self-auto shadow-xs min-h-[36px]"
+                          className="inline-flex w-full sm:w-auto cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-cta px-4 py-2.5 sm:py-2 text-xs font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.97] transition-all duration-150 whitespace-nowrap shadow-xs min-h-[42px] sm:min-h-[38px]"
                         >
-                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                           <span>
                             {busyId === `${order.id}-${item.bookId}`
                               ? 'Préparation…'
@@ -372,13 +372,13 @@ export function OrdersPanel({
                           }))
                         }
                         placeholder="000000"
-                        className="flex-1 rounded-xl border border-success-border bg-surface px-4 py-2.5 text-center text-lg font-bold tracking-[0.28em] text-navy focus:border-cobalt focus:outline-none tabular-nums"
+                        className="flex-1 rounded-xl border border-success-border bg-surface px-4 py-2.5 text-center text-base sm:text-lg font-bold tracking-[0.28em] text-navy focus:border-cobalt focus:outline-none tabular-nums min-h-[46px]"
                       />
                       <button
                         type="button"
                         disabled={busyId === order.id}
                         onClick={() => handleSubmitCode(order)}
-                        className="cursor-pointer rounded-xl bg-indigo-cta px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-cta-hover transition-colors whitespace-nowrap shadow-xs min-h-[44px]"
+                        className="cursor-pointer rounded-xl bg-indigo-cta px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.97] transition-all duration-150 whitespace-nowrap shadow-xs min-h-[46px]"
                       >
                         {busyId === order.id ? 'Vérification…' : 'Valider le code'}
                       </button>
@@ -421,18 +421,18 @@ export function OrdersPanel({
                           reçu peut être inférieur au surplus initial en raison des frais de
                           transfert Mobile Money.
                         </p>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2">
                           <button
                             type="button"
                             onClick={() => onChooseSurplus(order, 'credit')}
-                            className="cursor-pointer rounded-lg bg-cobalt px-3.5 py-2 font-semibold text-white hover:bg-cobalt-hover"
+                            className="w-full sm:w-auto cursor-pointer rounded-lg bg-cobalt px-3.5 py-2.5 font-semibold text-white hover:bg-cobalt-hover min-h-[42px]"
                           >
                             Option A : Garder en crédit client
                           </button>
                           <button
                             type="button"
                             onClick={() => onChooseSurplus(order, 'refund')}
-                            className="cursor-pointer rounded-lg border border-line bg-surface px-3.5 py-2 font-semibold text-navy hover:border-cobalt"
+                            className="w-full sm:w-auto cursor-pointer rounded-lg border border-line bg-surface px-3.5 py-2.5 font-semibold text-navy hover:border-cobalt min-h-[42px]"
                           >
                             Option B : Demander un remboursement
                           </button>
