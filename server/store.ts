@@ -35,6 +35,32 @@ export interface InboundConfirmationRecord {
   reviewedAt?: string;
 }
 
+export type DailyReportTaskStatus =
+  | 'queued'
+  | 'webhook_dispatched'
+  | 'message_sent'
+  | 'failed';
+
+export interface DailyReportSmsTask {
+  messageId: string;
+  jobId: string;
+  reportDate: string;
+  phone: string;
+  smsText: string;
+  messageIndex: number;
+  totalMessages: number;
+  status: DailyReportTaskStatus;
+  attempts: number;
+  nextRetryAtMs?: number;
+  lastError?: string;
+  httpStatus?: number;
+  responsePreview?: string;
+  dispatchedAt?: string;
+  confirmedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface OutboundSmsJob {
   id: string;
   target: 'clients' | 'daily_report';
@@ -49,6 +75,10 @@ export interface OutboundSmsJob {
   diagnostics?: OutboundSmsDiagnostics;
   reportDate?: string;
   smsPartsCount?: number;
+  totalTasksCount?: number;
+  dispatchedTasksCount?: number;
+  sentTasksCount?: number;
+  failedTasksCount?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -82,6 +112,7 @@ export interface MirroredOrder {
 
 export interface StoredDailyReport {
   reportDate: string;
+  jobId?: string;
   totalOrders: number;
   totalBooksSold: number;
   salesCdf: number;
@@ -92,6 +123,9 @@ export interface StoredDailyReport {
   smsParts: string[];
   adminPhones: string[];
   dispatchStatus: OutboundDeliveryStatus;
+  totalTasksCount?: number;
+  sentTasksCount?: number;
+  failedTasksCount?: number;
   createdAt: string;
 }
 
@@ -114,6 +148,7 @@ export interface PersistedStoreState {
   processedTransactionRefs: string[];
   inboundConfirmations: InboundConfirmationRecord[];
   outboundJobs: OutboundSmsJob[];
+  dailyReportTasks: DailyReportSmsTask[];
   sentReportDates: string[];
   dailyReports: StoredDailyReport[];
   auditLogs: AuditLogEntry[];
@@ -130,6 +165,7 @@ function createEmptyState(): PersistedStoreState {
     processedTransactionRefs: [],
     inboundConfirmations: [],
     outboundJobs: [],
+    dailyReportTasks: [],
     sentReportDates: [],
     dailyReports: [],
     auditLogs: [],
@@ -172,6 +208,7 @@ export class KoeurDurableStore {
           ? parsed.inboundConfirmations
           : [],
         outboundJobs: Array.isArray(parsed.outboundJobs) ? parsed.outboundJobs : [],
+        dailyReportTasks: Array.isArray(parsed.dailyReportTasks) ? parsed.dailyReportTasks : [],
         sentReportDates: Array.isArray(parsed.sentReportDates) ? parsed.sentReportDates : [],
         dailyReports: Array.isArray(parsed.dailyReports) ? parsed.dailyReports : [],
         auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
@@ -266,6 +303,50 @@ export class KoeurDurableStore {
     return [...this.state.outboundJobs];
   }
 
+  addDailyReportTasks(tasks: DailyReportSmsTask[]): void {
+    const existingIds = new Set(this.state.dailyReportTasks.map((t) => t.messageId));
+    const added: DailyReportSmsTask[] = [];
+    for (const task of tasks) {
+      if (!existingIds.has(task.messageId)) {
+        existingIds.add(task.messageId);
+        added.push(task);
+      }
+    }
+    if (added.length === 0) return;
+    // Keep insertion order within added batch; retain up to 2000 latest tasks
+    this.state.dailyReportTasks = [...this.state.dailyReportTasks, ...added].slice(-2000);
+    this.persistAtomic();
+  }
+
+  updateDailyReportTask(
+    messageId: string,
+    patch: Partial<DailyReportSmsTask>,
+  ): DailyReportSmsTask | null {
+    const task = this.state.dailyReportTasks.find((t) => t.messageId === messageId);
+    if (!task) return null;
+    Object.assign(task, patch);
+    this.persistAtomic();
+    return task;
+  }
+
+  getDailyReportTaskById(messageId: string): DailyReportSmsTask | undefined {
+    return this.state.dailyReportTasks.find((t) => t.messageId === messageId);
+  }
+
+  getDailyReportTasksByJobId(jobId: string): DailyReportSmsTask[] {
+    return this.state.dailyReportTasks.filter((t) => t.jobId === jobId);
+  }
+
+  getPendingDailyReportTasks(): DailyReportSmsTask[] {
+    return this.state.dailyReportTasks.filter(
+      (t) => t.status === 'queued' || t.status === 'failed',
+    );
+  }
+
+  getAllDailyReportTasks(): DailyReportSmsTask[] {
+    return [...this.state.dailyReportTasks];
+  }
+
   hasReportBeenSent(reportDate: string): boolean {
     return this.sentReportDateSet.has(reportDate);
   }
@@ -300,6 +381,56 @@ export class KoeurDurableStore {
   syncMirroredOrders(orders: MirroredOrder[]): void {
     this.state.mirroredOrders = orders.slice(0, 500);
     this.persistAtomic();
+  }
+
+  upsertMirroredOrder(order: MirroredOrder): MirroredOrder {
+    const idx = this.state.mirroredOrders.findIndex((o) => o.id === order.id);
+    if (idx >= 0) {
+      const existing = this.state.mirroredOrders[idx];
+      // Never allow downgrading a confirmed order or extending an existing expiry window
+      if (existing.status === 'confirmed' || existing.status === 'expired') {
+        return existing;
+      }
+      const merged: MirroredOrder = {
+        ...existing,
+        ...order,
+        expiresAtMs: Math.min(existing.expiresAtMs, order.expiresAtMs),
+      };
+      this.state.mirroredOrders[idx] = merged;
+      this.persistAtomic();
+      return merged;
+    }
+    this.state.mirroredOrders.unshift(order);
+    if (this.state.mirroredOrders.length > 500) {
+      this.state.mirroredOrders = this.state.mirroredOrders.slice(0, 500);
+    }
+    this.persistAtomic();
+    return order;
+  }
+
+  updateMirroredOrder(
+    orderId: string,
+    patch: Partial<MirroredOrder>,
+  ): MirroredOrder | null {
+    const order = this.state.mirroredOrders.find((o) => o.id === orderId);
+    if (!order) return null;
+    Object.assign(order, patch);
+    this.persistAtomic();
+    return order;
+  }
+
+  expireOverdueMirroredOrders(nowMs = Date.now()): number {
+    let expiredCount = 0;
+    for (const order of this.state.mirroredOrders) {
+      if (order.status === 'pending_payment' && nowMs >= order.expiresAtMs) {
+        order.status = 'expired';
+        expiredCount++;
+      }
+    }
+    if (expiredCount > 0) {
+      this.persistAtomic();
+    }
+    return expiredCount;
   }
 
   getMirroredOrders(): MirroredOrder[] {

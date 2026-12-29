@@ -14,6 +14,15 @@ import {
   splitSmsIntoParts,
 } from '../server/dailyReport';
 import {
+  aggregateDailyReportJobStatus,
+  buildDailyReportSmsTasks,
+  computeDailyReportBackoffMs,
+  DAILY_REPORT_SMS_PAUSE_MS,
+  dispatchDailyReportTasksSequentially,
+  normalizeAdminPhonesList,
+  validateDailyReportSmsPayload,
+} from '../server/dailyReportDispatcher';
+import {
   buildClientSmsPayload,
   isAlreadyDispatchedStatus,
   maskPhoneForLogs,
@@ -1126,47 +1135,58 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
     assert.equal(dup.data.paymentValidated, false);
   });
 
-  it('35. Callback /api/macrodroid/report-status : auth, transitions et mise a jour du rapport', async () => {
-    const rptStorePath = path.join(tmpDir, 'rpt_store.json');
+  it('35. Macro 2 callback /api/macrodroid/report-status : auth, coherence, idempotence et agregation complete', async () => {
+    const rptStorePath = path.join(tmpDir, 'rpt_store_v2.json');
     const rptStore = new KoeurDurableStore(rptStorePath);
-    const built = buildDailyReport({
-      reportDate: '2026-12-29',
-      adminPhones: ['0990000001'],
-      orders: [],
-      confirmations: [],
+    const jobId = 'rpt_agg_1';
+    const reportDate = '2026-12-29';
+    const tasks = buildDailyReportSmsTasks({
+      jobId,
+      reportDate,
+      adminPhones: ['0990000001', '0970000002'],
+      recipientContentMap: {
+        '0990000001': { smsParts: ['Admin1 partie A', 'Admin1 partie B'] },
+        '0970000002': { smsParts: ['Admin2 partie A', 'Admin2 partie B', 'Admin2 partie C'] },
+      },
     });
+    assert.equal(tasks.length, 5);
+    assert.equal(new Set(tasks.map((t) => t.messageId)).size, 5);
+
     rptStore.addOutboundJob({
-      id: 'rpt_cb_1',
+      id: jobId,
       target: 'daily_report',
       eventType: 'librairie_koeur_rapport',
-      recipientPhones: ['0990000001'],
-      payload: {
-        event: 'librairie_koeur_rapport',
-        reportDate: '2026-12-29',
-        adminPhones: ['0990000001'],
-        smsText: built.smsText,
-        smsParts: built.smsParts,
-      },
+      recipientPhones: ['0990000001', '0970000002'],
+      payload: { event: 'librairie_koeur_rapport', reportDate, smsText: 'Rapport test' },
       status: 'webhook_dispatched',
-      attempts: 1,
-      reportDate: '2026-12-29',
-      smsPartsCount: built.smsParts.length,
+      attempts: 5,
+      reportDate,
+      smsPartsCount: 5,
+      totalTasksCount: 5,
+      dispatchedTasksCount: 5,
+      sentTasksCount: 0,
+      failedTasksCount: 0,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
+    rptStore.addDailyReportTasks(tasks.map((t) => ({ ...t, status: 'webhook_dispatched' })));
     rptStore.saveDailyReport(
       {
-        reportDate: '2026-12-29',
-        totalOrders: 0,
-        totalBooksSold: 0,
-        salesCdf: 0,
+        reportDate,
+        jobId,
+        totalOrders: 1,
+        totalBooksSold: 1,
+        salesCdf: 1000,
         salesUsd: 0,
-        receivedCdf: 0,
+        receivedCdf: 1000,
         receivedUsd: 0,
-        smsText: built.smsText,
-        smsParts: built.smsParts,
-        adminPhones: ['0990000001'],
+        smsText: 'Rapport test',
+        smsParts: ['Rapport test'],
+        adminPhones: ['0990000001', '0970000002'],
         dispatchStatus: 'webhook_dispatched',
+        totalTasksCount: 5,
+        sentTasksCount: 0,
+        failedTasksCount: 0,
         createdAt: new Date().toISOString(),
       },
       false,
@@ -1184,43 +1204,673 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
     });
 
     try {
+      const t0 = tasks[0];
+      // 14. Missing / invalid secret
       const noSecret = await postJson(rptPort, '/api/macrodroid/report-status', {
-        jobId: 'rpt_cb_1',
-        status: 'macrodroid_received',
+        jobId,
+        reportDate,
+        messageId: t0.messageId,
+        messageIndex: t0.messageIndex,
+        totalMessages: t0.totalMessages,
+        status: 'message_sent',
       });
       assert.equal(noSecret.status, 401);
 
-      const recv = await postJson(
+      const badSecret = await postJson(
         rptPort,
         '/api/macrodroid/report-status',
-        { jobId: 'rpt_cb_1', status: 'macrodroid_received' },
-        { 'x-macrodroid-secret': TEST_SECRET },
+        {
+          jobId,
+          reportDate,
+          messageId: t0.messageId,
+          messageIndex: t0.messageIndex,
+          totalMessages: t0.totalMessages,
+          status: 'message_sent',
+        },
+        { 'x-macrodroid-secret': 'mauvais-secret' },
       );
-      assert.equal(recv.status, 200);
-      assert.equal(recv.data.status, 'macrodroid_received');
+      assert.equal(badSecret.status, 403);
 
-      const sent = await postJson(
+      // 9. Unknown messageId
+      const unknownMsg = await postJson(
         rptPort,
         '/api/macrodroid/report-status',
-        { reportDate: '2026-12-29', status: 'sms_sent' },
+        {
+          jobId,
+          reportDate,
+          messageId: 'msg_inconnu_999',
+          messageIndex: 1,
+          totalMessages: 2,
+          status: 'message_sent',
+        },
         { 'x-macrodroid-secret': TEST_SECRET },
       );
-      assert.equal(sent.status, 200);
-      assert.equal(sent.data.status, 'sms_sent');
+      assert.equal(unknownMsg.status, 404);
 
-      // Anti-downgrade guard
+      // 10. Wrong jobId
+      const wrongJob = await postJson(
+        rptPort,
+        '/api/macrodroid/report-status',
+        {
+          jobId: 'rpt_autre_job',
+          reportDate,
+          messageId: t0.messageId,
+          messageIndex: t0.messageIndex,
+          totalMessages: t0.totalMessages,
+          status: 'message_sent',
+        },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(wrongJob.status, 400);
+
+      // Inconsistent messageIndex / totalMessages
+      const badIndex = await postJson(
+        rptPort,
+        '/api/macrodroid/report-status',
+        {
+          jobId,
+          reportDate,
+          messageId: t0.messageId,
+          messageIndex: 2,
+          totalMessages: 2,
+          status: 'message_sent',
+        },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(badIndex.status, 400);
+
+      // 7. First valid callback -> report stays webhook_dispatched (NOT sms_sent!)
+      const firstCb = await postJson(
+        rptPort,
+        '/api/macrodroid/report-status',
+        {
+          jobId,
+          reportDate,
+          messageId: t0.messageId,
+          messageIndex: t0.messageIndex,
+          totalMessages: t0.totalMessages,
+          status: 'message_sent',
+        },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(firstCb.status, 200);
+      assert.equal(firstCb.data.status, 'message_sent');
+      assert.equal(firstCb.data.reportStatus, 'webhook_dispatched');
+      assert.equal(firstCb.data.sentTasksCount, 1);
+      assert.equal(firstCb.data.totalTasksCount, 5);
+      assert.equal(rptStore.hasReportBeenSent(reportDate), false);
+
+      // 8. Duplicate callback -> idempotent, no double counting
+      const dupCb = await postJson(
+        rptPort,
+        '/api/macrodroid/report-status',
+        {
+          jobId,
+          reportDate,
+          messageId: t0.messageId,
+          messageIndex: t0.messageIndex,
+          totalMessages: t0.totalMessages,
+          status: 'message_sent',
+        },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(dupCb.status, 200);
+      assert.equal(dupCb.data.duplicate, true);
+      assert.equal(dupCb.data.sentTasksCount, 1);
+
+      // Cannot downgrade message_sent back to failed
       const downgrade = await postJson(
         rptPort,
         '/api/macrodroid/report-status',
-        { jobId: 'rpt_cb_1', status: 'macrodroid_received' },
+        {
+          jobId,
+          reportDate,
+          messageId: t0.messageId,
+          messageIndex: t0.messageIndex,
+          totalMessages: t0.totalMessages,
+          status: 'failed',
+          error: 'Signal tardif',
+        },
         { 'x-macrodroid-secret': TEST_SECRET },
       );
       assert.equal(downgrade.status, 200);
-      assert.equal(downgrade.data.status, 'sms_sent');
-      assert.equal(rptStore.hasReportBeenSent('2026-12-29'), true);
+      assert.equal(downgrade.data.ignoredDowngrade, true);
+      assert.equal(downgrade.data.status, 'message_sent');
+
+      // 15. Confirm remaining tasks 1..3 -> still NOT sms_sent until 5/5!
+      for (const task of tasks.slice(1, 4)) {
+        const res = await postJson(
+          rptPort,
+          '/api/macrodroid/report-status',
+          {
+            jobId,
+            reportDate,
+            messageId: task.messageId,
+            messageIndex: task.messageIndex,
+            totalMessages: task.totalMessages,
+            status: 'message_sent',
+          },
+          { 'x-macrodroid-secret': TEST_SECRET },
+        );
+        assert.equal(res.status, 200);
+        assert.equal(res.data.reportStatus, 'webhook_dispatched');
+      }
+      assert.equal(rptStore.hasReportBeenSent(reportDate), false);
+
+      // Final 5th confirmation -> report NOW transitions to sms_sent
+      const lastTask = tasks[4];
+      const finalCb = await postJson(
+        rptPort,
+        '/api/macrodroid/report-status',
+        {
+          jobId,
+          reportDate,
+          messageId: lastTask.messageId,
+          messageIndex: lastTask.messageIndex,
+          totalMessages: lastTask.totalMessages,
+          status: 'message_sent',
+        },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(finalCb.status, 200);
+      assert.equal(finalCb.data.reportStatus, 'sms_sent');
+      assert.equal(finalCb.data.sentTasksCount, 5);
+      assert.equal(rptStore.hasReportBeenSent(reportDate), true);
       assert.equal(rptStore.getDailyReports(1)[0].dispatchStatus, 'sms_sent');
     } finally {
       await new Promise<void>((resolve) => rptServer.close(() => resolve()));
     }
+  });
+
+  it('36. Macro 2 decoupage : 1 SMS, multi-SMS sans couper les mots, <= 480 car. et sans emojis', () => {
+    // 1. Single SMS report always gets [1/1] pagination
+    const single = splitSmsIntoParts('Rapport court 1000 FC ref CI123456', 480, {
+      alwaysPaginate: true,
+    });
+    assert.equal(single.length, 1);
+    assert.match(single[0], /^\[1\/1\] /);
+    assert.ok(single[0].length <= 480);
+
+    // 2. Multi-SMS report stays strictly <= 480 after prefix, strips emojis, never splits words unnecessarily
+    const longWords = Array.from(
+      { length: 45 },
+      (_, i) => `Transaction_${i + 1}: 15000 FC (CI261229.1500.REF${i + 1})`,
+    ).join(' ');
+    const multi = splitSmsIntoParts(`LIBRAIRIE KŒUR 📊 ${longWords}`, 480, {
+      alwaysPaginate: true,
+    });
+    assert.ok(multi.length >= 2);
+    assert.ok(multi.every((part) => part.length <= 480));
+    assert.ok(multi.every((part) => !/📊/.test(part)));
+    assert.ok(multi[0].includes('KOEUR'));
+    multi.forEach((part, idx) => {
+      assert.match(part, new RegExp(`^\\[${idx + 1}/${multi.length}\\] `));
+    });
+    // Ensure key refs weren't chopped mid-token
+    const joined = multi.map((p) => p.replace(/^\[\d+\/\d+\]\s/, '')).join(' ');
+    assert.ok(joined.includes('CI261229.1500.REF1'));
+    assert.ok(joined.includes('CI261229.1500.REF45'));
+  });
+
+  it('37. Macro 2 deux admins sequences distinctes (1/2-2/2 et 1/3-3/3), zero initial, ordre et pause 2s', async () => {
+    const seqStore = new KoeurDurableStore(path.join(tmpDir, 'rpt_seq_store.json'));
+    const { validPhones, invalidPhones } = normalizeAdminPhonesList([
+      '0976774487',
+      '+243991234567',
+      '0976774487',
+    ]);
+    assert.deepEqual(validPhones, ['0976774487', '0991234567']);
+    assert.equal(invalidPhones.length, 0);
+
+    const tasks = buildDailyReportSmsTasks({
+      jobId: 'rpt_seq_1',
+      reportDate: '2026-12-29',
+      adminPhones: validPhones,
+      recipientContentMap: {
+        '0976774487': { smsParts: ['Msg A1', 'Msg A2'] },
+        '0991234567': { smsParts: ['Msg B1', 'Msg B2', 'Msg B3'] },
+      },
+    });
+    seqStore.addOutboundJob({
+      id: 'rpt_seq_1',
+      target: 'daily_report',
+      eventType: 'librairie_koeur_rapport',
+      recipientPhones: validPhones,
+      payload: { smsText: 'Seq' },
+      status: 'queued',
+      attempts: 0,
+      reportDate: '2026-12-29',
+      smsPartsCount: 5,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    seqStore.addDailyReportTasks(tasks);
+
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const sleepDurations: number[] = [];
+
+    const summary = await dispatchDailyReportTasksSequentially({
+      tasks,
+      webhookUrl: 'https://trigger.macrodroid.com/test/librairie_koeur_rapport',
+      secret: TEST_SECRET,
+      store: seqStore,
+      sleepFn: async (ms) => {
+        sleepDurations.push(ms);
+      },
+      pauseMs: DAILY_REPORT_SMS_PAUSE_MS,
+      dispatchFn: async (_url, payload) => {
+        // Strict 7-field contract validation
+        assert.deepEqual(
+          Object.keys(payload).sort(),
+          ['jobId', 'messageId', 'messageIndex', 'phone', 'reportDate', 'smsText', 'totalMessages'],
+        );
+        assert.equal(validateDailyReportSmsPayload(payload).ok, true);
+        sentPayloads.push(payload);
+        return { ok: true, attempts: 1, httpStatus: 200, responsePreview: 'OK' };
+      },
+    });
+
+    assert.equal(summary.dispatched, 5);
+    assert.equal(summary.succeeded, 5);
+    assert.equal(summary.failed, 0);
+    // 4 pauses of exactly 2000ms between 5 sequential calls
+    assert.deepEqual(sleepDurations, [2000, 2000, 2000, 2000]);
+    // Leading zero preserved as string & sequences NOT interleaved
+    assert.deepEqual(
+      sentPayloads.map((p) => `${p.phone}:${p.messageIndex}/${p.totalMessages}`),
+      [
+        '0976774487:1/2',
+        '0976774487:2/2',
+        '0991234567:1/3',
+        '0991234567:2/3',
+        '0991234567:3/3',
+      ],
+    );
+    // Webhook 2xx alone MUST leave report as webhook_dispatched (never sms_sent!)
+    assert.equal(summary.aggregatedByJob.rpt_seq_1.status, 'webhook_dispatched');
+  });
+
+  it('38. Macro 2 echec reseau, persistance apres redemarrage, backoff et reprise des taches non terminees', async () => {
+    const persistPath = path.join(tmpDir, 'rpt_retry_store.json');
+    const store1 = new KoeurDurableStore(persistPath);
+    const tasks = buildDailyReportSmsTasks({
+      jobId: 'rpt_retry_1',
+      reportDate: '2026-12-29',
+      adminPhones: ['0976774487', '0991234567'],
+      recipientContentMap: {
+        '0976774487': { smsParts: ['A1', 'A2'] },
+        '0991234567': { smsParts: ['B1'] },
+      },
+    });
+    store1.addOutboundJob({
+      id: 'rpt_retry_1',
+      target: 'daily_report',
+      eventType: 'librairie_koeur_rapport',
+      recipientPhones: ['0976774487', '0991234567'],
+      payload: { smsText: 'Retry test' },
+      status: 'queued',
+      attempts: 0,
+      reportDate: '2026-12-29',
+      smsPartsCount: 3,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    store1.addDailyReportTasks(tasks);
+
+    // 11. Simulate failure on A1 -> A2 must NOT be dispatched out of order; B1 (other admin) still dispatches!
+    const firstRunCalls: string[] = [];
+    const firstRun = await dispatchDailyReportTasksSequentially({
+      tasks,
+      webhookUrl: 'https://trigger.macrodroid.com/test/librairie_koeur_rapport',
+      secret: TEST_SECRET,
+      store: store1,
+      sleepFn: async () => {},
+      dispatchFn: async (_url, payload) => {
+        const key = `${payload.phone}:${payload.messageIndex}/${payload.totalMessages}`;
+        firstRunCalls.push(key);
+        if (key === '0976774487:1/2') {
+          return { ok: false, attempts: 2, httpStatus: 503, error: 'Service indisponible' };
+        }
+        return { ok: true, attempts: 1, httpStatus: 200, responsePreview: 'OK' };
+      },
+    });
+    assert.deepEqual(firstRunCalls, ['0976774487:1/2', '0991234567:1/1']);
+    assert.equal(firstRun.failed, 1);
+    assert.equal(firstRun.succeeded, 1);
+    assert.equal(firstRun.skipped, 1);
+    assert.equal(firstRun.aggregatedByJob.rpt_retry_1.status, 'failed');
+
+    // Progressive backoff increases across attempts
+    assert.ok(computeDailyReportBackoffMs(2) > computeDailyReportBackoffMs(1));
+    assert.ok(computeDailyReportBackoffMs(3) > computeDailyReportBackoffMs(2));
+
+    // 12. Simulate restart (reload from disk before callback arrives for B1)
+    const store2 = new KoeurDurableStore(persistPath);
+    const reloadedTasks = store2.getDailyReportTasksByJobId('rpt_retry_1');
+    assert.equal(reloadedTasks.find((t) => t.messageId === tasks[0].messageId)?.status, 'failed');
+    assert.equal(reloadedTasks.find((t) => t.messageId === tasks[1].messageId)?.status, 'queued');
+    assert.equal(
+      reloadedTasks.find((t) => t.messageId === tasks[2].messageId)?.status,
+      'webhook_dispatched',
+    );
+
+    // Respect backoff blocks premature retry
+    const blockedByBackoff = await dispatchDailyReportTasksSequentially({
+      tasks: store2.getPendingDailyReportTasks(),
+      webhookUrl: 'https://trigger.macrodroid.com/test/librairie_koeur_rapport',
+      secret: TEST_SECRET,
+      store: store2,
+      respectBackoff: true,
+      nowMs: Date.now(),
+      sleepFn: async () => {},
+      dispatchFn: async () => {
+        throw new Error('Ne doit pas appeler avant expiration du backoff');
+      },
+    });
+    assert.equal(blockedByBackoff.dispatched, 0);
+
+    // 13. Manual/due retry sends ONLY A1 then A2, NEVER re-sends B1 (already webhook_dispatched)
+    const retryCalls: string[] = [];
+    const secondRun = await dispatchDailyReportTasksSequentially({
+      tasks: store2.getDailyReportTasksByJobId('rpt_retry_1'),
+      webhookUrl: 'https://trigger.macrodroid.com/test/librairie_koeur_rapport',
+      secret: TEST_SECRET,
+      store: store2,
+      respectBackoff: false,
+      sleepFn: async () => {},
+      dispatchFn: async (_url, payload) => {
+        retryCalls.push(`${payload.phone}:${payload.messageIndex}/${payload.totalMessages}`);
+        return { ok: true, attempts: 1, httpStatus: 200, responsePreview: 'OK' };
+      },
+    });
+    assert.deepEqual(retryCalls, ['0976774487:1/2', '0976774487:2/2']);
+    assert.equal(secondRun.succeeded, 2);
+    assert.equal(secondRun.skipped, 1);
+    assert.equal(aggregateDailyReportJobStatus(store2, 'rpt_retry_1')?.status, 'webhook_dispatched');
+  });
+
+  it('39. Nouveau parcours paiement : routes protegees, expiration 20 min non prolongeable et absence envoi SMS clients', async () => {
+    // Unauthenticated order registration rejected
+    const unauthReg = await postJson(port, '/api/orders/register', {
+      id: 'LK-TEST-REG-1',
+      currency: 'CDF',
+      subtotal: 1000,
+      creditApplied: 0,
+      amountDue: 1000,
+      payerPhone: '0991112233',
+      items: [{ bookId: 'comment-prier', title: 'Comment prier', unitPrice: 1000 }],
+    });
+    assert.equal(unauthReg.status, 401);
+
+    // Unauthenticated my-statuses rejected
+    const statusResp = await new Promise<number>((resolve, reject) => {
+      http
+        .get(`http://127.0.0.1:${port}/api/orders/my-statuses`, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode || 0));
+        })
+        .on('error', reject);
+    });
+    assert.equal(statusResp, 401);
+
+    // Client SMS dispatch route no longer sends any SMS (auth required or 410 disabled)
+    const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+    const drawerSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/CartDrawer.tsx'),
+      'utf-8',
+    );
+    const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf-8');
+    assert.ok(!appSource.includes('/api/macrodroid/dispatch-client-sms'));
+    assert.ok(!appSource.includes('validation_code_sms'));
+    assert.ok(!drawerSource.includes('smsDispatchByOrder'));
+    assert.ok(serverSource.includes('res.status(410)'));
+    assert.ok(serverSource.includes("if (job.target === 'clients') continue;"));
+
+    // Store upsert never extends an existing 20-minute expiration window or downgrades confirmed
+    const expStore = new KoeurDurableStore(path.join(tmpDir, 'exp_store.json'));
+    const t0 = 1_700_000_000_000;
+    expStore.upsertMirroredOrder(
+      makeOrder({ id: 'LK-EXP-LOCK', status: 'pending_payment', expiresAtMs: t0 + 20 * 60_000 }),
+    );
+    const updated = expStore.upsertMirroredOrder(
+      makeOrder({ id: 'LK-EXP-LOCK', status: 'pending_payment', expiresAtMs: t0 + 99 * 60_000 }),
+    );
+    assert.equal(updated.expiresAtMs, t0 + 20 * 60_000);
+
+    // After 20 min, expireOverdueMirroredOrders marks order expired
+    assert.equal(expStore.expireOverdueMirroredOrders(t0 + 20 * 60_000), 1);
+    assert.equal(
+      expStore.getMirroredOrders().find((o) => o.id === 'LK-EXP-LOCK')?.status,
+      'expired',
+    );
+  });
+
+  it('40. /api/macrodroid/confirm avec rawSms seul : rapprochement, deblocage durable et deduplication', async () => {
+    const flowStore = new KoeurDurableStore(path.join(tmpDir, 'flow_confirm_store.json'));
+    const nowMs = Date.now();
+    flowStore.upsertMirroredOrder(
+      makeOrder({
+        id: 'LK-RAW-1',
+        currency: 'CDF',
+        amountDue: 1000,
+        payerPhone: '0998887766',
+        status: 'pending_payment',
+        expiresAtMs: nowMs + 20 * 60_000,
+        codeValidated: false,
+      }),
+    );
+
+    const flowApp = createApp(flowStore);
+    let flowServer!: http.Server;
+    let flowPort = 0;
+    await new Promise<void>((resolve) => {
+      flowServer = flowApp.listen(0, '127.0.0.1', () => {
+        const addr = flowServer.address();
+        flowPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    try {
+      // Forward ONLY senderNumber + rawSms (no pre-extracted fields!)
+      const rawPayload = {
+        senderNumber: '436',
+        rawSms:
+          'Trans ID: CI261229.1800.RAW1. Vous avez recu 1 000 CDF de 0998887766 PAUL KASSONGO.',
+        receivedAt: new Date(nowMs + 60_000).toISOString(),
+      };
+      const first = await postJson(flowPort, '/api/macrodroid/confirm', rawPayload, {
+        'x-macrodroid-secret': TEST_SECRET,
+      });
+      assert.equal(first.status, 202);
+      assert.equal(first.data.reconciliationStatus, 'matched');
+      assert.equal(first.data.senderVerified, 'verified');
+      // Never trusts MacroDroid or returns auto-validated flag in HTTP 202
+      assert.equal(first.data.paymentValidated, false);
+
+      // Durable server store must now reflect confirmed + unlocked order
+      const reloaded = new KoeurDurableStore(path.join(tmpDir, 'flow_confirm_store.json'));
+      const orderAfter = reloaded.getMirroredOrders().find((o) => o.id === 'LK-RAW-1');
+      assert.equal(orderAfter?.status, 'confirmed');
+      assert.equal(orderAfter?.codeValidated, true);
+
+      // Duplicate transaction ref must be rejected (409) and never double-match another order
+      flowStore.upsertMirroredOrder(
+        makeOrder({
+          id: 'LK-RAW-2',
+          currency: 'CDF',
+          amountDue: 1000,
+          payerPhone: '0998887766',
+          status: 'pending_payment',
+          expiresAtMs: nowMs + 20 * 60_000,
+          codeValidated: false,
+        }),
+      );
+      const dup = await postJson(flowPort, '/api/macrodroid/confirm', rawPayload, {
+        'x-macrodroid-secret': TEST_SECRET,
+      });
+      assert.equal(dup.status, 409);
+      assert.equal(dup.data.status, 'duplicate');
+      assert.equal(
+        flowStore.getMirroredOrders().find((o) => o.id === 'LK-RAW-2')?.status,
+        'pending_payment',
+      );
+    } finally {
+      await new Promise<void>((resolve) => flowServer.close(() => resolve()));
+    }
+  });
+
+  it('41. Ambiguite et expiration sur /api/macrodroid/confirm : needs_review et refus validation auto', async () => {
+    const revStore = new KoeurDurableStore(path.join(tmpDir, 'review_store.json'));
+    const nowMs = Date.now();
+    // 2 competing pending orders for same CDF payer
+    revStore.upsertMirroredOrder(
+      makeOrder({
+        id: 'LK-AMB-A',
+        currency: 'CDF',
+        amountDue: 1000,
+        payerPhone: '0971112222',
+        status: 'pending_payment',
+        expiresAtMs: nowMs + 20 * 60_000,
+      }),
+    );
+    revStore.upsertMirroredOrder(
+      makeOrder({
+        id: 'LK-AMB-B',
+        currency: 'CDF',
+        amountDue: 1000,
+        payerPhone: '0971112222',
+        status: 'pending_payment',
+        expiresAtMs: nowMs + 20 * 60_000,
+      }),
+    );
+    // Expired order for another payer
+    revStore.upsertMirroredOrder(
+      makeOrder({
+        id: 'LK-LATE-1',
+        currency: 'CDF',
+        amountDue: 1000,
+        payerPhone: '0973334444',
+        status: 'pending_payment',
+        expiresAtMs: nowMs - 60_000,
+      }),
+    );
+
+    const revApp = createApp(revStore);
+    let revServer!: http.Server;
+    let revPort = 0;
+    await new Promise<void>((resolve) => {
+      revServer = revApp.listen(0, '127.0.0.1', () => {
+        const addr = revServer.address();
+        revPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    try {
+      const amb = await postJson(
+        revPort,
+        '/api/macrodroid/confirm',
+        {
+          senderNumber: '436',
+          rawSms: 'Trans ID: CI261229.1801.AMB1. Vous avez recu 1 000 CDF de 0971112222 JEAN.',
+          receivedAt: new Date(nowMs + 30_000).toISOString(),
+        },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(amb.status, 202);
+      assert.equal(amb.data.reconciliationStatus, 'manual_review');
+      assert.equal(
+        revStore.getMirroredOrders().find((o) => o.id === 'LK-AMB-A')?.status,
+        'needs_review',
+      );
+      assert.equal(
+        revStore.getMirroredOrders().find((o) => o.id === 'LK-AMB-B')?.status,
+        'needs_review',
+      );
+
+      // Late payment on expired order must NEVER auto-confirm
+      const late = await postJson(
+        revPort,
+        '/api/macrodroid/confirm',
+        {
+          senderNumber: '436',
+          rawSms: 'Trans ID: CI261229.1802.LATE1. Vous avez recu 1 000 CDF de 0973334444 MARIE.',
+          receivedAt: new Date(nowMs).toISOString(),
+        },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(late.status, 202);
+      assert.equal(late.data.reconciliationStatus, 'manual_review');
+      assert.equal(
+        revStore.getMirroredOrders().find((o) => o.id === 'LK-LATE-1')?.status,
+        'expired',
+      );
+    } finally {
+      await new Promise<void>((resolve) => revServer.close(() => resolve()));
+    }
+  });
+
+  it('42. Emetteur non verifie sur /api/macrodroid/confirm : jamais confirme automatiquement', async () => {
+    const secStore = new KoeurDurableStore(path.join(tmpDir, 'sender_store.json'));
+    const nowMs = Date.now();
+    secStore.upsertMirroredOrder(
+      makeOrder({
+        id: 'LK-FAKE-1',
+        currency: 'CDF',
+        amountDue: 1000,
+        payerPhone: '0995556666',
+        status: 'pending_payment',
+        expiresAtMs: nowMs + 20 * 60_000,
+      }),
+    );
+
+    const secApp = createApp(secStore);
+    let secServer!: http.Server;
+    let secPort = 0;
+    await new Promise<void>((resolve) => {
+      secServer = secApp.listen(0, '127.0.0.1', () => {
+        const addr = secServer.address();
+        secPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    try {
+      const spoofed = await postJson(
+        secPort,
+        '/api/macrodroid/confirm',
+        {
+          senderNumber: '0990000000',
+          rawSms: 'Trans ID: CI261229.1803.FAKE1. Vous avez recu 1 000 CDF de 0995556666 FAKE.',
+          receivedAt: new Date(nowMs + 30_000).toISOString(),
+        },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(spoofed.status, 202);
+      assert.equal(spoofed.data.senderVerified, 'unverified_sender');
+      assert.equal(spoofed.data.reconciliationStatus, 'manual_review');
+      assert.equal(
+        secStore.getMirroredOrders().find((o) => o.id === 'LK-FAKE-1')?.status,
+        'needs_review',
+      );
+    } finally {
+      await new Promise<void>((resolve) => secServer.close(() => resolve()));
+    }
+  });
+
+  it('43. Ecran autorisation de paiement : informations requises, copie et messages des 4 statuts', () => {
+    const screenSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/PaymentAuthorizationScreen.tsx'),
+      'utf-8',
+    );
+    assert.ok(screenSrc.includes('Votre demande de paiement est enregistrée.'));
+    assert.ok(screenSrc.includes('Votre paiement est attendu.'));
+    assert.ok(screenSrc.includes('Paiement confirmé ! Votre commande est validée.'));
+    assert.ok(screenSrc.includes('Le délai de paiement est expiré.'));
+    assert.ok(screenSrc.includes('Votre paiement a été reçu, mais nécessite une vérification'));
+    assert.ok(screenSrc.includes('Copier le numéro'));
+    assert.ok(screenSrc.includes('formatRemainingTime'));
+    assert.ok(!screenSrc.includes('dispatch-client-sms'));
   });
 });

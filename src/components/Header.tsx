@@ -2,7 +2,7 @@ import { Menu, ShoppingBag, X } from 'lucide-react';
 import { useState } from 'react';
 import { BrandMark } from './BrandMark';
 
-export type ActivePage = 'store' | 'orders' | 'admin';
+export type ActivePage = 'store' | 'orders' | 'payment' | 'admin';
 
 interface HeaderProps {
   activePage: ActivePage;

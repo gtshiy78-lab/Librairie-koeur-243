@@ -15,6 +15,10 @@ export interface OutboundSmsDiagnostics {
   maskedAdminPhones?: string[];
   hasSmsParts?: boolean;
   smsPartsCount?: number;
+  totalTasksCount?: number;
+  dispatchedTasksCount?: number;
+  sentTasksCount?: number;
+  failedTasksCount?: number;
   idempotencyKey?: string;
   orderId?: string;
   httpStatus?: number;

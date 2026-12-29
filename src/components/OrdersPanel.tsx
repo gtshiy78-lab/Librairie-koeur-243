@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  ExternalLink,
   KeyRound,
   Wallet,
 } from 'lucide-react';
@@ -18,15 +19,16 @@ interface OrdersPanelProps {
   onValidateCode: (order: OrderRecord, submittedCodeHash: string) => Promise<void>;
   onChooseSurplus: (order: OrderRecord, choice: Exclude<SurplusChoice, 'none'>) => Promise<void>;
   onExpireOrder: (orderId: string) => Promise<void>;
+  onOpenPaymentAuth: (order: OrderRecord) => void;
   onNotify: (msg: string) => void;
 }
 
 type OrderFilter = 'all' | 'pending' | 'confirmed' | 'expired';
 
 const STATUS_LABELS: Record<OrderRecord['status'], string> = {
-  pending_payment: 'En attente',
-  needs_review: 'Vérification',
-  confirmed: 'Confirmée',
+  pending_payment: 'En attente de paiement',
+  needs_review: 'Vérification manuelle',
+  confirmed: 'Paiement confirmé',
   expired: 'Expirée',
 };
 
@@ -37,6 +39,7 @@ export function OrdersPanel({
   onValidateCode,
   onChooseSurplus,
   onExpireOrder,
+  onOpenPaymentAuth,
   onNotify,
 }: OrdersPanelProps) {
   const [codeInputs, setCodeInputs] = useState<Record<string, string>>({});
@@ -148,8 +151,8 @@ export function OrdersPanel({
             Mes commandes
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-ink-muted leading-relaxed">
-            Suivez vos paiements Mobile Money, validez votre code à 6 chiffres et téléchargez vos
-            PDF nominatifs.
+            Suivez l’état de vos paiements Mobile Money, rouvrez l’autorisation de paiement et
+            téléchargez vos PDF nominatifs dès confirmation.
           </p>
         </div>
 
@@ -290,7 +293,7 @@ export function OrdersPanel({
                         </span>
                       </div>
 
-                      {order.status === 'confirmed' && order.codeValidated ? (
+                      {order.status === 'confirmed' && (!order.validationCodeHash || order.codeValidated) ? (
                         <button
                           type="button"
                           disabled={busyId === `${order.id}-${item.bookId}`}
@@ -313,50 +316,86 @@ export function OrdersPanel({
                   ))}
                 </ul>
 
-                {/* Pending countdown */}
+                {/* Pending countdown + reopen authorization screen */}
                 {order.status === 'pending_payment' && !visuallyExpired && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cobalt-border bg-cobalt-soft/60 px-4 py-3 text-xs text-ink-muted">
-                    <div className="flex items-center gap-2">
-                      <Clock className="h-4 w-4 text-cobalt shrink-0" aria-hidden="true" />
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-cobalt-border bg-cobalt-soft/60 px-4 py-3 text-xs text-ink-muted">
+                    <div className="flex items-start sm:items-center gap-2 min-w-0">
+                      <Clock className="h-4 w-4 text-cobalt shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
                       <span>
-                        Envoyez{' '}
+                        Votre paiement est attendu. Envoyez{' '}
                         <strong className="text-navy tabular-nums">
                           {formatMoney(order.amountDue, order.currency)}
                         </strong>{' '}
-                        via Airtel Money au{' '}
+                        au{' '}
                         <strong className="text-navy tabular-nums">{order.beneficiaryPhone}</strong>{' '}
-                        ({order.beneficiaryName}).
+                        ({order.beneficiaryName}) · Reste{' '}
+                        <strong className="text-navy tabular-nums">
+                          {formatRemainingTime(remainingMs)}
+                        </strong>
                       </span>
                     </div>
-                    <span className="font-bold text-navy tabular-nums">
-                      Temps restant : {formatRemainingTime(remainingMs)}
-                    </span>
-                  </div>
-                )}
-
-                {visuallyExpired && order.status === 'pending_payment' && (
-                  <div className="border-t border-line pt-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <span className="font-medium text-[#b91c1c]">
-                      Délai de 20 minutes écoulé sans confirmation.
-                    </span>
                     <button
                       type="button"
-                      onClick={() => onExpireOrder(order.id)}
-                      className="cursor-pointer font-semibold text-navy underline"
+                      onClick={() => onOpenPaymentAuth(order)}
+                      className="inline-flex w-full sm:w-auto shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-cta px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.97] transition-all duration-150 whitespace-nowrap min-h-[38px]"
                     >
-                      Marquer comme expirée
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Voir l’autorisation</span>
                     </button>
                   </div>
                 )}
 
-                {/* 6-digit single-use validation code entry (Screen 7/8 style) */}
-                {order.status === 'confirmed' && !order.codeValidated && (
+                {order.status === 'needs_review' && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-cobalt-border bg-cobalt-soft/60 px-4 py-3 text-xs text-cobalt">
+                    <span>
+                      Votre paiement a été reçu, mais nécessite une vérification supplémentaire.
+                      Nous vous informerons dès que votre commande sera traitée.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenPaymentAuth(order)}
+                      className="inline-flex w-full sm:w-auto shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-cobalt-border bg-surface px-3.5 py-2 text-xs font-semibold text-navy hover:bg-paper min-h-[38px]"
+                    >
+                      <span>Détails</span>
+                    </button>
+                  </div>
+                )}
+
+                {(visuallyExpired || order.status === 'expired') && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-xs text-[#991b1b]">
+                    <span>
+                      Le délai de paiement est expiré. Si vous avez effectué un transfert,
+                      contactez notre assistance pour une vérification.
+                    </span>
+                    <div className="flex items-center gap-3 shrink-0">
+                      {visuallyExpired && order.status === 'pending_payment' && (
+                        <button
+                          type="button"
+                          onClick={() => onExpireOrder(order.id)}
+                          className="cursor-pointer font-semibold underline"
+                        >
+                          Actualiser
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenPaymentAuth(order)}
+                        className="cursor-pointer font-semibold text-navy underline"
+                      >
+                        Détails
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Legacy 6-digit validation code input ONLY for older orders created with a code hash */}
+                {order.status === 'confirmed' && Boolean(order.validationCodeHash) && !order.codeValidated && (
                   <div className="rounded-xl border border-success-border bg-success-soft/70 p-4 space-y-3">
                     <div className="flex items-center gap-2 text-xs font-bold text-navy">
                       <KeyRound className="h-4 w-4 text-success shrink-0" aria-hidden="true" />
                       <span>
-                        Saisissez votre code de validation à 6 chiffres reçu par SMS pour débloquer
-                        vos PDF
+                        Saisissez votre ancien code de validation à 6 chiffres pour débloquer vos
+                        PDF
                       </span>
                     </div>
                     <div className="flex flex-col sm:flex-row gap-2.5 max-w-md">
@@ -389,11 +428,12 @@ export function OrdersPanel({
                   </div>
                 )}
 
-                {order.status === 'confirmed' && order.codeValidated && (
+                {order.status === 'confirmed' && (!order.validationCodeHash || order.codeValidated) && (
                   <div className="flex items-center gap-2 text-xs font-medium text-success pt-1">
                     <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span>
-                      Code unique validé — chaque PDF téléchargé est nominatif et protégé.
+                      Paiement confirmé ! Votre commande est validée — chaque PDF téléchargé est
+                      nominatif et protégé.
                     </span>
                   </div>
                 )}

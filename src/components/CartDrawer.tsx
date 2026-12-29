@@ -1,8 +1,6 @@
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
-  Clock,
   CreditCard,
   Smartphone,
   Trash2,
@@ -21,7 +19,6 @@ import {
 import {
   convertCdfToUsd,
   formatMoney,
-  formatRemainingTime,
   normalizeName,
   validateDrcPhone,
 } from '../utils/crypto';
@@ -54,12 +51,9 @@ interface CartDrawerProps {
       unitPrice: number;
     }>;
   }) => Promise<OrderRecord>;
-  onGoToOrders: () => void;
-  onExpireOrder: (orderId: string) => Promise<void>;
-  smsDispatchByOrder?: Record<string, { status: string; message?: string }>;
 }
 
-type DrawerStep = 'bag' | 'payment' | 'instructions';
+type DrawerStep = 'bag' | 'payment';
 
 export function CartDrawer({
   open,
@@ -72,9 +66,6 @@ export function CartDrawer({
   onRequireAuth,
   onRemoveItem,
   onCreateLockedOrder,
-  onGoToOrders,
-  onExpireOrder,
-  smsDispatchByOrder = {},
 }: CartDrawerProps) {
   const [step, setStep] = useState<DrawerStep>('bag');
   const [currency, setCurrency] = useState<PaymentCurrency>('CDF');
@@ -83,8 +74,6 @@ export function CartDrawer({
   const [applyCredit, setApplyCredit] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [lockedOrder, setLockedOrder] = useState<OrderRecord | null>(null);
-  const [nowMs, setNowMs] = useState(Date.now());
   const [removingId, setRemovingId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -105,27 +94,6 @@ export function CartDrawer({
       setPayerPhone(userProfile.phone);
     }
   }, [userProfile?.phone, payerPhone]);
-
-  // Reset to bag view when opening with new cart unless viewing active instructions
-  useEffect(() => {
-    if (open && step === 'instructions' && !lockedOrder) {
-      setStep('bag');
-    }
-  }, [open, step, lockedOrder]);
-
-  // 20-minute live countdown ticker
-  useEffect(() => {
-    if (!open || step !== 'instructions' || !lockedOrder) return;
-    const interval = window.setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= lockedOrder.expiresAtMs && lockedOrder.status === 'pending_payment') {
-        void onExpireOrder(lockedOrder.id);
-        setLockedOrder((prev) => (prev ? { ...prev, status: 'expired' } : prev));
-      }
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [open, step, lockedOrder, onExpireOrder]);
 
   const enrichedItems = useMemo(() => {
     const seen = new Set<string>();
@@ -200,7 +168,7 @@ export function CartDrawer({
     setSubmitting(true);
     try {
       const normalizedPayerName = currency === 'USD' ? normalizeName(payerName) : undefined;
-      const created = await onCreateLockedOrder({
+      await onCreateLockedOrder({
         currency,
         payerPhone: cleanedPhone,
         ...(currency === 'USD' && normalizedPayerName ? { payerName: normalizedPayerName } : {}),
@@ -219,10 +187,8 @@ export function CartDrawer({
               : convertCdfToUsd(entry.book.priceCdf, config.usdToCdfRate),
         })),
       });
-      setLockedOrder(created);
-      setNowMs(Date.now());
-      setStep('instructions');
       setPayerName('');
+      setStep('bag');
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -233,9 +199,6 @@ export function CartDrawer({
       setSubmitting(false);
     }
   };
-
-  const remainingMs = lockedOrder ? lockedOrder.expiresAtMs - nowMs : 0;
-  const isExpired = Boolean(lockedOrder && (lockedOrder.status === 'expired' || remainingMs <= 0));
 
   return (
     <div
@@ -267,16 +230,12 @@ export function CartDrawer({
             )}
             <div className="min-w-0">
               <h2 className="font-editorial text-xl sm:text-2xl font-bold text-navy truncate">
-                {step === 'bag'
-                  ? 'Mon panier'
-                  : step === 'payment'
-                    ? 'Validation de commande'
-                    : 'Instructions de paiement'}
+                {step === 'bag' ? 'Mon panier' : 'Validation de commande'}
               </h2>
               <p className="text-xs text-ink-subtle tabular-nums truncate">
-                {step === 'bag' && `${enrichedItems.length} livre(s) sélectionné(s)`}
-                {step === 'payment' && 'La commande sera verrouillée après validation.'}
-                {step === 'instructions' && lockedOrder && `Commande ${lockedOrder.id}`}
+                {step === 'bag'
+                  ? `${enrichedItems.length} livre(s) sélectionné(s)`
+                  : 'L’autorisation de paiement s’affichera immédiatement après validation.'}
               </p>
             </div>
           </div>
@@ -620,158 +579,10 @@ export function CartDrawer({
               )}
             </form>
           )}
-
-          {step === 'instructions' && lockedOrder && (
-            <div className="space-y-4">
-              {isExpired ? (
-                <div className="rounded-2xl border border-[#fecaca] bg-[#fef2f2] p-5 text-center text-sm text-[#991b1b]">
-                  <p className="font-bold">Session de paiement expirée</p>
-                  <p className="mt-1.5 text-xs leading-relaxed">
-                    Le délai de {config.paymentWindowMinutes} minutes est écoulé sans confirmation.
-                    Veuillez recommencer une nouvelle commande pour générer une session active.
-                  </p>
-                </div>
-              ) : (
-                <div className="rounded-2xl border border-cobalt-border bg-surface p-5 text-center shadow-[0_2px_10px_rgba(11,30,120,0.05)]">
-                  <div className="inline-flex items-center justify-center gap-2 text-navy">
-                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-cobalt-soft text-indigo-cta">
-                      <Clock className="h-5 w-5" aria-hidden="true" />
-                    </span>
-                    <span className="font-editorial text-3xl sm:text-4xl font-extrabold tracking-tight text-navy tabular-nums">
-                      {formatRemainingTime(remainingMs)}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs font-medium text-ink-muted">
-                    Temps restant · commande verrouillée (montant non modifiable)
-                  </p>
-                </div>
-              )}
-
-              <div className="rounded-2xl border border-line bg-surface p-4 sm:p-5 space-y-3 text-sm shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
-                {(() => {
-                  const smsState =
-                    smsDispatchByOrder[lockedOrder.id] || {
-                      status: lockedOrder.smsInstructionsStatus || 'queued',
-                    };
-                  const isSmsConfirmed = smsState.status === 'sms_sent';
-                  const isWebhookSent =
-                    smsState.status === 'webhook_dispatched' ||
-                    smsState.status === 'macrodroid_received' ||
-                    smsState.status === 'sent';
-                  const isFailed = smsState.status === 'failed';
-
-                  const bannerClass = isSmsConfirmed
-                    ? 'bg-success-soft text-success border border-success-border'
-                    : isFailed
-                      ? 'bg-[#fef2f2] text-[#991b1b] border border-[#fecaca]'
-                      : isWebhookSent
-                        ? 'bg-cobalt-soft text-cobalt border border-cobalt-border'
-                        : 'bg-pending-soft text-[#78350f] border border-[#f2c97d]';
-
-                  const label = isSmsConfirmed
-                    ? 'Commande enregistrée · SMS d’instructions confirmé envoyé'
-                    : smsState.status === 'macrodroid_received'
-                      ? 'Commande enregistrée · demande reçue par MacroDroid (envoi en cours)'
-                      : isWebhookSent
-                        ? 'Commande enregistrée · demande SMS transmise au webhook (confirmation téléphone en attente)'
-                        : isFailed
-                          ? 'Commande enregistrée · échec de la demande SMS (utilisez les instructions ci-dessous)'
-                          : 'Commande enregistrée · demande SMS en attente d’envoi';
-
-                  return (
-                    <div
-                      className={`flex items-start sm:items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-center leading-snug ${bannerClass}`}
-                    >
-                      {isSmsConfirmed ? (
-                        <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-                      ) : isFailed ? (
-                        <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-                      ) : (
-                        <Clock className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
-                      )}
-                      <span>{label}</span>
-                    </div>
-                  );
-                })()}
-
-                <div className="text-center py-1">
-                  <p className="text-xs text-ink-subtle">Envoyez exactement :</p>
-                  <p className="mt-0.5 font-editorial text-2xl sm:text-3xl font-extrabold text-cobalt tabular-nums">
-                    {formatMoney(lockedOrder.amountDue, lockedOrder.currency)}
-                  </p>
-                </div>
-
-                <div className="space-y-1.5 border-t border-line pt-3 text-xs text-ink-muted">
-                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5">
-                    <span>Bénéficiaire</span>
-                    <span className="font-bold text-navy break-words">{lockedOrder.beneficiaryName}</span>
-                  </div>
-                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5">
-                    <span>Numéro Mobile Money</span>
-                    <span className="font-bold text-navy tabular-nums">
-                      {lockedOrder.beneficiaryPhone}
-                    </span>
-                  </div>
-                  {lockedOrder.payerName && (
-                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5">
-                      <span>Titulaire déclaré (USD)</span>
-                      <span className="font-bold text-navy break-words">{lockedOrder.payerName}</span>
-                    </div>
-                  )}
-                  <div className="flex flex-wrap justify-between gap-x-3 gap-y-0.5">
-                    <span>Votre numéro</span>
-                    <span className="font-semibold text-ink tabular-nums">
-                      {lockedOrder.payerPhone}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* USSD Guide */}
-              <div className="space-y-2.5">
-                <h3 className="text-xs font-bold text-navy px-1">
-                  Étapes USSD (codes à vérifier auprès des opérateurs avant production)
-                </h3>
-                {config.ussdGuides.map((guide) => (
-                  <div
-                    key={guide.operator}
-                    className="rounded-xl border border-cobalt-border bg-cobalt-soft/65 p-3.5"
-                  >
-                    <p className="text-xs font-bold text-navy">{guide.operator}</p>
-                    <ol className="mt-1.5 space-y-1 text-[11px] text-ink-muted list-decimal list-inside leading-relaxed">
-                      {guide.steps.map((s) => (
-                        <li key={s}>{s}</li>
-                      ))}
-                    </ol>
-                  </div>
-                ))}
-              </div>
-
-              <p className="text-xs text-ink-muted leading-relaxed text-center px-2">
-                Dès confirmation effective de votre paiement, un{' '}
-                <strong className="text-navy">code de validation à 6 chiffres</strong> vous sera
-                envoyé par SMS pour débloquer le téléchargement PDF dans « Mes commandes ».
-              </p>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setStep('bag');
-                  setLockedOrder(null);
-                  onClose();
-                  onGoToOrders();
-                }}
-                className="w-full cursor-pointer rounded-xl bg-indigo-cta px-5 py-3.5 text-sm font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.98] transition-all duration-150 shadow-sm min-h-[46px]"
-              >
-                Suivre ma commande
-              </button>
-            </div>
-          )}
         </div>
 
         {/* Footer */}
-        {step !== 'instructions' && (
-          <div className="border-t border-line bg-surface px-4 sm:px-6 py-3.5 sm:py-4 pb-[calc(0.875rem+env(safe-area-inset-bottom))] space-y-3 shadow-[0_-4px_14px_rgba(11,30,120,0.04)]">
+        <div className="border-t border-line bg-surface px-4 sm:px-6 py-3.5 sm:py-4 pb-[calc(0.875rem+env(safe-area-inset-bottom))] space-y-3 shadow-[0_-4px_14px_rgba(11,30,120,0.04)]">
             <div className="space-y-1.5 text-sm">
               <div className="flex justify-between items-baseline text-ink-muted text-xs tabular-nums gap-3">
                 <span>{step === 'bag' ? 'Total estimé' : 'Sous-total'}</span>
@@ -838,8 +649,7 @@ export function CartDrawer({
                 </button>
               </div>
             )}
-          </div>
-        )}
+        </div>
       </aside>
     </div>
   );

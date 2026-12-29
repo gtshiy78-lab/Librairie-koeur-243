@@ -543,7 +543,7 @@ export function AdminDashboard({
                       }
                       className="w-full cursor-pointer rounded-sm bg-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-cobalt-hover min-h-[42px]"
                     >
-                      Confirmer & envoyer code
+                      Confirmer le paiement
                     </button>
                   </div>
                 )}
@@ -609,7 +609,7 @@ export function AdminDashboard({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
               {[
-                ['Macro 1 (SMS clients)', integration?.configured.macro1ClientsWebhook, ''],
+                ['SMS clients (désactivé — écran intégré)', false, ''],
                 ['Macro 2 (Rapport quotidien)', integration?.configured.macro2DailyReportWebhook, ''],
                 [
                   'Secret x-macrodroid-secret',
@@ -796,17 +796,25 @@ export function AdminDashboard({
               <div className="divide-y divide-line text-xs">
                 {integration.outboundJobs.map((job) => {
                   const statusLabel =
-                    job.status === 'sms_sent'
-                      ? 'SMS envoyé (confirmé téléphone)'
-                      : job.status === 'macrodroid_received'
-                        ? 'Reçu par MacroDroid'
+                    job.target === 'daily_report'
+                      ? job.status === 'sms_sent'
+                        ? 'Action SMS confirmée (MacroDroid — livraison opérateur non prouvée)'
                         : job.status === 'webhook_dispatched'
-                          ? 'Transmis au webhook (téléphone non confirmé)'
-                          : job.status === 'sent'
-                            ? 'Transmis (ancien statut)'
-                            : job.status === 'failed'
-                              ? 'Échec'
-                              : 'En file d’attente';
+                          ? `Transmis au webhook (${job.sentTasksCount ?? 0}/${job.totalTasksCount ?? job.smsPartsCount ?? 0} confirmé(s))`
+                          : job.status === 'failed'
+                            ? `Échec partiel ou total (${job.sentTasksCount ?? 0}/${job.totalTasksCount ?? job.smsPartsCount ?? 0} confirmé(s))`
+                            : 'En file d’attente'
+                      : job.status === 'sms_sent'
+                        ? 'SMS envoyé (confirmé téléphone)'
+                        : job.status === 'macrodroid_received'
+                          ? 'Reçu par MacroDroid'
+                          : job.status === 'webhook_dispatched'
+                            ? 'Transmis au webhook (téléphone non confirmé)'
+                            : job.status === 'sent'
+                              ? 'Transmis (ancien statut)'
+                              : job.status === 'failed'
+                                ? 'Échec'
+                                : 'En file d’attente';
                   const diag = job.diagnostics;
                   return (
                     <div key={job.id} className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1.5 sm:gap-4">
@@ -832,7 +840,9 @@ export function AdminDashboard({
                             {job.target === 'daily_report' ? (
                               <>
                                 Admins ({diag.adminPhonesCount ?? 0}) : {diag.maskedPhone} ·
-                                smsParts: {diag.hasSmsParts ? `OK (${diag.smsPartsCount ?? 0} partie(s))` : 'ABSENT'} ·
+                                Tâches SMS : {diag.sentTasksCount ?? 0}/{diag.totalTasksCount ?? diag.smsPartsCount ?? 0} confirmée(s)
+                                {(diag.dispatchedTasksCount ?? 0) > 0 ? ` · ${diag.dispatchedTasksCount} en attente callback` : ''}
+                                {(diag.failedTasksCount ?? 0) > 0 ? ` · ${diag.failedTasksCount} en échec` : ''} ·
                                 smsText: {diag.hasSmsText ? `OK (${diag.smsTextLength} car.)` : 'ABSENT'}
                               </>
                             ) : (
@@ -844,6 +854,26 @@ export function AdminDashboard({
                             {diag.httpStatus !== undefined ? ` · HTTP ${diag.httpStatus}` : ''}
                             {diag.responsePreview ? ` · Réponse: "${diag.responsePreview}"` : ''}
                           </p>
+                        )}
+                        {job.target === 'daily_report' && Array.isArray(job.tasks) && job.tasks.length > 0 && (
+                          <div className="pt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-ink-subtle tabular-nums">
+                            {job.tasks.map((t) => (
+                              <span key={t.messageId}>
+                                {t.maskedPhone} [{t.messageIndex}/{t.totalMessages}]:{' '}
+                                <span
+                                  className={
+                                    t.status === 'message_sent'
+                                      ? 'text-success font-medium'
+                                      : t.status === 'failed'
+                                        ? 'text-[#b91c1c] font-medium'
+                                        : 'text-cobalt'
+                                  }
+                                >
+                                  {t.status}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
                         )}
                         {job.lastError && (
                           <p className="text-[#b91c1c] mt-0.5 break-words">{job.lastError}</p>

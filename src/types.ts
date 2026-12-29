@@ -202,6 +202,29 @@ export type OutboundDeliveryStatus =
   | 'failed'
   | 'sent';
 
+export type DailyReportTaskStatus =
+  | 'queued'
+  | 'webhook_dispatched'
+  | 'message_sent'
+  | 'failed';
+
+export interface DailyReportSmsTaskSummary {
+  messageId: string;
+  jobId: string;
+  reportDate: string;
+  maskedPhone: string;
+  messageIndex: number;
+  totalMessages: number;
+  smsLength: number;
+  status: DailyReportTaskStatus;
+  attempts: number;
+  httpStatus?: number;
+  lastError?: string;
+  dispatchedAt?: string;
+  confirmedAt?: string;
+  updatedAt: string;
+}
+
 export interface OutboundSmsDiagnostics {
   maskedPhone: string;
   hasPhone: boolean;
@@ -211,6 +234,10 @@ export interface OutboundSmsDiagnostics {
   maskedAdminPhones?: string[];
   hasSmsParts?: boolean;
   smsPartsCount?: number;
+  totalTasksCount?: number;
+  dispatchedTasksCount?: number;
+  sentTasksCount?: number;
+  failedTasksCount?: number;
   idempotencyKey?: string;
   orderId?: string;
   httpStatus?: number;
@@ -231,12 +258,18 @@ export interface OutboundSmsJob {
   diagnostics?: OutboundSmsDiagnostics;
   reportDate?: string;
   smsPartsCount?: number;
+  totalTasksCount?: number;
+  dispatchedTasksCount?: number;
+  sentTasksCount?: number;
+  failedTasksCount?: number;
+  tasks?: DailyReportSmsTaskSummary[];
   createdAt: string;
   updatedAt: string;
 }
 
 export interface StoredDailyReportSummary {
   reportDate: string;
+  jobId?: string;
   totalOrders: number;
   totalBooksSold: number;
   salesCdf: number;
@@ -244,6 +277,9 @@ export interface StoredDailyReportSummary {
   receivedCdf: number;
   receivedUsd: number;
   smsPartsCount?: number;
+  totalTasksCount?: number;
+  sentTasksCount?: number;
+  failedTasksCount?: number;
   dispatchStatus: OutboundDeliveryStatus;
   createdAt: string;
 }

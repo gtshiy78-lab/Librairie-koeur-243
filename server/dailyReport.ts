@@ -133,47 +133,148 @@ export function parseLubumbashiTimestamp(raw?: string | null): {
 }
 
 /**
- * Splits a long report SMS into ordered parts without losing any characters or lines.
- * Each part includes a prefix like "[1/3] ".
+ * Normalizes text to safe ASCII/GSM-7 characters so SMS segment counts stay predictable
+ * (avoids emojis, smart quotes, decorative dashes, or ligatures that trigger UCS-2).
  */
-export function splitSmsIntoParts(fullText: string, maxChars = 480): string[] {
-  const normalized = fullText.trim();
+export function sanitizeSmsAsciiText(input: string): string {
+  return String(input || '')
+    .replace(/Œ/g, 'OE')
+    .replace(/œ/g, 'oe')
+    .replace(/Æ/g, 'AE')
+    .replace(/æ/g, 'ae')
+    .replace(/[’‘`]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/[–—]/g, '-')
+    .replace(/…/g, '...')
+    .replace(/\u00A0|\u202F/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    // Keep printable ASCII + newline only (drops emojis and unsupported symbols)
+    .replace(/[^\x20-\x7E\n]/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Formats a Congolese phone number strictly as a 10-digit string preserving its leading 0.
+ * Never converts to number.
+ */
+export function normalizeAdminPhone(raw: string): string | null {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (/^0\d{9}$/.test(digits)) return digits;
+  if (/^243\d{9}$/.test(digits)) return `0${digits.slice(3)}`;
+  return null;
+}
+
+/**
+ * Splits a single overly long line into chunks <= limit without splitting words when avoidable.
+ */
+function splitLongLineAtWordBoundary(line: string, limit: number): string[] {
+  const result: string[] = [];
+  let remaining = line.trim();
+  while (remaining.length > limit) {
+    let splitIdx = remaining.lastIndexOf(' ', limit);
+    if (splitIdx <= 0 || splitIdx < Math.floor(limit * 0.4)) {
+      // Single unbroken token (e.g. very long reference) — cut strictly at limit so nothing is lost
+      const fallbackSpace = remaining.lastIndexOf(' ', limit);
+      splitIdx = fallbackSpace > 0 ? fallbackSpace : limit;
+    }
+    const piece = remaining.slice(0, splitIdx).trimEnd();
+    if (piece) result.push(piece);
+    remaining = remaining.slice(splitIdx).trimStart();
+  }
+  if (remaining) result.push(remaining);
+  return result;
+}
+
+/**
+ * Splits a report SMS into ordered parts without losing content and avoiding word splits.
+ * Guarantees every returned part satisfies part.length <= maxChars AFTER pagination prefix.
+ * When alwaysPaginate is true (used for Macro 2 individual SMS tasks), even a 1-part message
+ * gets the "[1/1] " prefix.
+ */
+export function splitSmsIntoParts(
+  fullText: string,
+  maxChars = 480,
+  options?: { alwaysPaginate?: boolean },
+): string[] {
+  const alwaysPaginate = Boolean(options?.alwaysPaginate);
+  const normalized = sanitizeSmsAsciiText(fullText);
   if (!normalized) return [];
-  if (normalized.length <= maxChars) return [normalized];
 
-  // Reserve space for "[XX/XX] " prefix
-  const bodyLimit = Math.max(80, maxChars - 10);
-  const lines = normalized.split('\n');
-  const rawChunks: string[] = [];
-  let current = '';
+  const safeMax = Math.max(40, maxChars);
 
-  for (const line of lines) {
-    if (line.length > bodyLimit) {
-      if (current) {
-        rawChunks.push(current);
-        current = '';
+  if (!alwaysPaginate && normalized.length <= safeMax) {
+    return [normalized];
+  }
+
+  // Iterate until prefix length (e.g. "[1/1] " = 6, "[10/12] " = 8) fits strictly within safeMax
+  let prefixReserve = 6; // "[9/9] "
+  for (let pass = 0; pass < 4; pass++) {
+    const bodyLimit = Math.max(20, safeMax - prefixReserve);
+    const lines = normalized.split('\n');
+    const rawChunks: string[] = [];
+    let current = '';
+
+    for (const line of lines) {
+      if (line.length > bodyLimit) {
+        if (current) {
+          rawChunks.push(current);
+          current = '';
+        }
+        const pieces = splitLongLineAtWordBoundary(line, bodyLimit);
+        for (const piece of pieces) {
+          rawChunks.push(piece);
+        }
+        continue;
       }
-      // Split single very long line cleanly without dropping any text
-      let offset = 0;
-      while (offset < line.length) {
-        rawChunks.push(line.slice(offset, offset + bodyLimit));
-        offset += bodyLimit;
+
+      const candidate = current ? `${current}\n${line}` : line;
+      if (candidate.length <= bodyLimit) {
+        current = candidate;
+      } else {
+        if (current) {
+          // Keep blank-line separators lossless when one lands on the exact chunk boundary
+          if (line === '' && current.includes('\n')) {
+            const lastNl = current.lastIndexOf('\n');
+            const head = current.slice(0, lastNl);
+            const carried = current.slice(lastNl + 1);
+            if (head && carried.length + 1 <= bodyLimit) {
+              rawChunks.push(head);
+              current = `${carried}\n`;
+              continue;
+            }
+          }
+          rawChunks.push(current);
+        }
+        current = line;
       }
+    }
+    if (current) rawChunks.push(current);
+
+    const total = rawChunks.length;
+    if (total === 1 && !alwaysPaginate && rawChunks[0].length <= safeMax) {
+      return [rawChunks[0]];
+    }
+
+    const worstPrefixLen = `[${total}/${total}] `.length;
+    if (worstPrefixLen > prefixReserve) {
+      prefixReserve = worstPrefixLen;
       continue;
     }
 
-    const candidate = current ? `${current}\n${line}` : line;
-    if (candidate.length <= bodyLimit) {
-      current = candidate;
-    } else {
-      if (current) rawChunks.push(current);
-      current = line;
+    const paginated = rawChunks.map((chunk, idx) => `[${idx + 1}/${total}] ${chunk}`);
+    if (paginated.every((p) => p.length <= safeMax)) {
+      return paginated;
     }
+    prefixReserve = Math.max(prefixReserve + 1, ...paginated.map((p) => p.length - safeMax + prefixReserve));
   }
-  if (current) rawChunks.push(current);
 
-  const total = rawChunks.length;
-  return rawChunks.map((chunk, idx) => `[${idx + 1}/${total}] ${chunk}`);
+  // Final deterministic safety pass
+  const fallbackLimit = Math.max(20, safeMax - 12);
+  const chunks = splitLongLineAtWordBoundary(normalized.replace(/\n+/g, ' '), fallbackLimit);
+  return chunks.map((chunk, idx) => `[${idx + 1}/${chunks.length}] ${chunk}`);
 }
 
 /**
@@ -315,8 +416,8 @@ export function buildDailyReport(params: {
     `- Revue manuelle: ${manualReviewList.length}`,
   ];
 
-  const smsText = lines.join('\n');
-  const smsParts = splitSmsIntoParts(smsText, smsMaxChars);
+  const smsText = sanitizeSmsAsciiText(lines.join('\n'));
+  const smsParts = splitSmsIntoParts(smsText, smsMaxChars, { alwaysPaginate: true });
 
   return {
     reportDate,

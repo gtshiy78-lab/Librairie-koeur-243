@@ -39,6 +39,7 @@ import { BrandMark } from './components/BrandMark';
 import { CartDrawer } from './components/CartDrawer';
 import { ActivePage, Header } from './components/Header';
 import { OrdersPanel } from './components/OrdersPanel';
+import { PaymentAuthorizationScreen } from './components/PaymentAuthorizationScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import heroLibrairieImg from './assets/images/hero_librairie_koeur_1798141870156.jpg';
 import { BOOKS, CATEGORIES } from './data/books';
@@ -63,10 +64,8 @@ import {
 import {
   convertCdfToUsd,
   formatMoney,
-  generateSixDigitCode,
   normalizeName,
   sanitizeDocId,
-  sha256Hex,
 } from './utils/crypto';
 
 type ActiveFilter = 'Tout' | BookCategory | 'Favoris';
@@ -179,8 +178,19 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [addedFeedbackIds, setAddedFeedbackIds] = useState<Record<string, boolean>>({});
   const [cartPulse, setCartPulse] = useState(false);
-  const [smsDispatchByOrder, setSmsDispatchByOrder] = useState<
-    Record<string, { status: string; message?: string }>
+  const [activePaymentOrderId, setActivePaymentOrderId] = useState<string | null>(null);
+  const [activePaymentOrderFallback, setActivePaymentOrderFallback] =
+    useState<OrderRecord | null>(null);
+  const [serverOrderStatuses, setServerOrderStatuses] = useState<
+    Record<
+      string,
+      {
+        status: OrderRecord['status'];
+        expiresAtMs: number;
+        surplusAmount: number;
+        codeValidated: boolean;
+      }
+    >
   >({});
   const addLockRef = useRef<Set<string>>(new Set());
   const cartRef = useRef<CartItem[]>(cart);
@@ -282,7 +292,12 @@ export default function App() {
         setAdminOrders([]);
         setAdminUsers([]);
         setDailyReports([]);
-        setActivePage((prev) => (prev === 'orders' || prev === 'admin' ? 'store' : prev));
+        setActivePaymentOrderId(null);
+        setActivePaymentOrderFallback(null);
+        setServerOrderStatuses({});
+        setActivePage((prev) =>
+          prev === 'orders' || prev === 'payment' || prev === 'admin' ? 'store' : prev,
+        );
       }
       setAuthReady(true);
     });
@@ -322,6 +337,111 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'orders'),
     );
   }, [authReady, fbUser]);
+
+  // Lightweight user-scoped sync for server-reconciled MacroDroid confirmations
+  useEffect(() => {
+    if (!authReady || !fbUser) return;
+    if (activePage !== 'payment' && activePage !== 'orders') return;
+    let cancelled = false;
+    const syncStatuses = async () => {
+      try {
+        const token = await auth.currentUser?.getIdToken();
+        if (!token || cancelled) return;
+        const res = await fetch('/api/orders/my-statuses', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          orders?: Array<{
+            id: string;
+            status: OrderRecord['status'];
+            expiresAtMs: number;
+            surplusAmount: number;
+            codeValidated: boolean;
+          }>;
+        };
+        if (cancelled || !Array.isArray(data.orders)) return;
+        const map: Record<
+          string,
+          {
+            status: OrderRecord['status'];
+            expiresAtMs: number;
+            surplusAmount: number;
+            codeValidated: boolean;
+          }
+        > = {};
+        for (const o of data.orders) {
+          map[o.id] = {
+            status: o.status,
+            expiresAtMs: o.expiresAtMs,
+            surplusAmount: o.surplusAmount,
+            codeValidated: o.codeValidated,
+          };
+        }
+        setServerOrderStatuses(map);
+      } catch {
+        // Non-blocking; Firestore onSnapshot remains primary real-time channel
+      }
+    };
+    void syncStatuses();
+    const timer = window.setInterval(() => {
+      void syncStatuses();
+    }, 10000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authReady, fbUser, activePage]);
+
+  const effectiveMyOrders = useMemo(() => {
+    return myOrders.map((order) => {
+      const serverSnap = serverOrderStatuses[order.id];
+      if (!serverSnap) return order;
+      // Never downgrade a Firestore confirmed order; elevate server-reconciled statuses cleanly
+      const nextStatus: OrderRecord['status'] =
+        order.status === 'confirmed'
+          ? 'confirmed'
+          : serverSnap.status === 'confirmed'
+            ? 'confirmed'
+            : serverSnap.status === 'needs_review' && order.status === 'pending_payment'
+              ? 'needs_review'
+              : serverSnap.status === 'expired' && order.status === 'pending_payment'
+                ? 'expired'
+                : order.status;
+      return {
+        ...order,
+        status: nextStatus,
+        codeValidated: order.codeValidated || serverSnap.codeValidated,
+        surplusAmount: Math.max(order.surplusAmount || 0, serverSnap.surplusAmount || 0),
+        expiresAtMs: Math.min(order.expiresAtMs, serverSnap.expiresAtMs || order.expiresAtMs),
+      };
+    });
+  }, [myOrders, serverOrderStatuses]);
+
+  const livePaymentOrder = useMemo(() => {
+    if (!activePaymentOrderId) return null;
+    const fromLive = effectiveMyOrders.find((o) => o.id === activePaymentOrderId);
+    if (fromLive) return fromLive;
+    if (activePaymentOrderFallback && activePaymentOrderFallback.id === activePaymentOrderId) {
+      const serverSnap = serverOrderStatuses[activePaymentOrderId];
+      return serverSnap
+        ? {
+            ...activePaymentOrderFallback,
+            status: serverSnap.status,
+            codeValidated: activePaymentOrderFallback.codeValidated || serverSnap.codeValidated,
+            surplusAmount: Math.max(
+              activePaymentOrderFallback.surplusAmount || 0,
+              serverSnap.surplusAmount || 0,
+            ),
+            expiresAtMs: Math.min(
+              activePaymentOrderFallback.expiresAtMs,
+              serverSnap.expiresAtMs || activePaymentOrderFallback.expiresAtMs,
+            ),
+          }
+        : activePaymentOrderFallback;
+    }
+    return null;
+  }, [activePaymentOrderId, activePaymentOrderFallback, effectiveMyOrders, serverOrderStatuses]);
 
   // Admin-only listeners
   useEffect(() => {
@@ -425,49 +545,6 @@ export default function App() {
     });
   };
 
-  const dispatchClientSms = async (payload: {
-    eventType: 'payment_instructions_sms' | 'validation_code_sms';
-    orderId: string;
-    recipientPhone: string;
-    currency?: PaymentCurrency;
-    amountDue?: number;
-    message?: string;
-  }): Promise<{ status: string; message?: string }> => {
-    try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) {
-        return {
-          status: 'failed',
-          message: 'Session expirée : impossible de transmettre la demande SMS.',
-        };
-      }
-      const res = await fetch('/api/macrodroid/dispatch-client-sms', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = (await res.json()) as { status?: string; message?: string; error?: string };
-      if (!res.ok) {
-        return {
-          status: 'failed',
-          message: data.error || 'Échec de transmission de la demande SMS.',
-        };
-      }
-      return {
-        status: data.status || 'queued',
-        message: data.message,
-      };
-    } catch {
-      return {
-        status: 'failed',
-        message: 'Erreur réseau lors de la transmission de la demande SMS.',
-      };
-    }
-  };
-
   const handleCreateLockedOrder = async (params: {
     currency: PaymentCurrency;
     payerPhone: string;
@@ -482,7 +559,45 @@ export default function App() {
     }
 
     const orderId = `LK-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 899)}`;
-    const expiresAtMs = Date.now() + config.paymentWindowMinutes * 60 * 1000;
+    let authoritativeExpiresAtMs = Date.now() + config.paymentWindowMinutes * 60 * 1000;
+
+    // Register order on server first so expiration timestamp & durable mirror are authoritative
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (token) {
+        const regRes = await fetch('/api/orders/register', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            id: orderId,
+            currency: params.currency,
+            subtotal: params.subtotal,
+            creditApplied: params.creditApplied,
+            amountDue: params.amountDue,
+            payerPhone: params.payerPhone,
+            ...(params.currency === 'USD' && params.payerName
+              ? { payerName: normalizeName(params.payerName) }
+              : {}),
+            items: params.items.map((item) => ({
+              bookId: item.bookId,
+              title: item.title,
+              unitPrice: item.unitPrice,
+            })),
+          }),
+        });
+        if (regRes.ok) {
+          const regData = (await regRes.json()) as { expiresAtMs?: number };
+          if (typeof regData.expiresAtMs === 'number' && regData.expiresAtMs > 0) {
+            authoritativeExpiresAtMs = regData.expiresAtMs;
+          }
+        }
+      }
+    } catch {
+      // Non-blocking fallback if backend is briefly unreachable; Firestore remains authoritative
+    }
 
     const orderPayload: OrderRecord = {
       id: orderId,
@@ -500,7 +615,7 @@ export default function App() {
       beneficiaryName: config.beneficiaryName,
       beneficiaryPhone: config.beneficiaryPhone,
       status: 'pending_payment',
-      expiresAtMs,
+      expiresAtMs: authoritativeExpiresAtMs,
       items: params.items,
       codeValidated: false,
       surplusAmount: 0,
@@ -508,7 +623,6 @@ export default function App() {
       transferFee: 0,
       netRefundAmount: 0,
       refundStatus: 'none',
-      smsInstructionsStatus: 'queued',
     };
 
     try {
@@ -521,32 +635,15 @@ export default function App() {
       handleFirestoreError(err, OperationType.CREATE, `orders/${orderId}`);
     }
 
-    // Lock order and clear cart immediately
+    // Clear cart and open the dedicated in-app payment authorization screen immediately (NO client SMS sent)
     setCart([]);
+    setCartOpen(false);
+    setActivePaymentOrderId(orderId);
+    setActivePaymentOrderFallback(orderPayload);
+    setActivePage('payment');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    // Mark order SMS state as pending dispatch immediately, then update with actual webhook status
-    setSmsDispatchByOrder((prev) => ({
-      ...prev,
-      [orderId]: { status: 'queued', message: 'Transmission de la demande SMS en cours…' },
-    }));
-
-    void dispatchClientSms({
-      eventType: 'payment_instructions_sms',
-      orderId,
-      recipientPhone: params.payerPhone,
-      currency: params.currency,
-      amountDue: params.amountDue,
-    }).then((result) => {
-      setSmsDispatchByOrder((prev) => ({
-        ...prev,
-        [orderId]: result,
-      }));
-      if (result.status === 'failed') {
-        showToast('Commande enregistrée. Échec temporaire de la demande SMS.');
-      }
-    });
-
-    showToast(`Commande ${orderId} créée et verrouillée`);
+    showToast(`Demande ${orderId} enregistrée — autorisation affichée.`);
     return orderPayload;
   };
 
@@ -614,9 +711,6 @@ export default function App() {
       const fee = Math.max(0, params.transferFee || 0);
       const netRefund = Math.max(0, surplus - fee);
 
-      const code = generateSixDigitCode();
-      const codeHash = await sha256Hex(code);
-
       await setDoc(txRef, {
         transactionRef: cleanRef,
         currency: params.order.currency,
@@ -627,12 +721,6 @@ export default function App() {
         matchedOrderId: params.order.id,
         status: 'matched',
         receivedAt: new Date().toISOString(),
-        createdAt: serverTimestamp(),
-      });
-
-      await setDoc(doc(db, 'order_secrets', params.order.id), {
-        orderId: params.order.id,
-        code,
         createdAt: serverTimestamp(),
       });
 
@@ -655,22 +743,15 @@ export default function App() {
         }
       }
 
-      const smsResult = await dispatchClientSms({
-        eventType: 'validation_code_sms',
-        orderId: params.order.id,
-        recipientPhone: params.order.payerPhone,
-        message: `Librairie Kœur — Paiement confirmé (${params.order.id}). Votre code unique à 6 chiffres : ${code}.`,
-      });
-
+      // Confirm directly and unlock download in the client space (NO SMS code sent)
       await updateDoc(doc(db, 'orders', params.order.id), {
         status: 'confirmed',
+        codeValidated: true,
         transactionRef: cleanRef,
         amountReceived: params.amountReceived,
-        validationCodeHash: codeHash,
         surplusAmount: surplus,
         transferFee: fee,
         netRefundAmount: netRefund,
-        smsCodeStatus: smsResult.status,
         updatedAt: serverTimestamp(),
       });
 
@@ -683,8 +764,7 @@ export default function App() {
               ? {
                   ...o,
                   status: 'confirmed' as const,
-                  codeValidated: false,
-                  validationCodeHash: codeHash,
+                  codeValidated: true,
                   surplusAmount: surplus,
                   netRefundAmount: netRefund,
                 }
@@ -694,8 +774,7 @@ export default function App() {
             updatedList.push({
               ...params.order,
               status: 'confirmed',
-              codeValidated: false,
-              validationCodeHash: codeHash,
+              codeValidated: true,
               surplusAmount: surplus,
               netRefundAmount: netRefund,
             });
@@ -747,7 +826,7 @@ export default function App() {
         // Non-blocking sync; AdminDashboard listener also syncs.
       }
 
-      showToast(`Commande ${params.order.id} confirmée · Code généré : ${code}`);
+      showToast(`Commande ${params.order.id} confirmée — livre débloqué dans l’espace client.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `orders/${params.order.id}`);
     }
@@ -969,14 +1048,37 @@ export default function App() {
       />
 
       <main className="flex-1 pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+        {activePage === 'payment' && fbUser && livePaymentOrder && (
+          <PaymentAuthorizationScreen
+            order={livePaymentOrder}
+            config={config}
+            onGoToOrders={() => {
+              setActivePage('orders');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onGoToStore={() => {
+              setActivePage('store');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onExpireOrder={handleExpireOrder}
+            onNotify={showToast}
+          />
+        )}
+
         {activePage === 'orders' && fbUser && (
           <OrdersPanel
-            orders={myOrders}
+            orders={effectiveMyOrders}
             books={BOOKS}
             profile={userProfile}
             onValidateCode={handleValidateCode}
             onChooseSurplus={handleChooseSurplus}
             onExpireOrder={handleExpireOrder}
+            onOpenPaymentAuth={(order) => {
+              setActivePaymentOrderId(order.id);
+              setActivePaymentOrderFallback(order);
+              setActivePage('payment');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             onNotify={showToast}
           />
         )}
@@ -1020,8 +1122,8 @@ export default function App() {
                     </h1>
                     <p className="mt-2.5 sm:mt-3 max-w-[48ch] text-[13px] sm:text-[15px] leading-[1.6] text-white/90">
                       Livres numériques PDF en République démocratique du Congo. Payez par Mobile
-                      Money en CDF ou USD, recevez votre code à 6 chiffres et téléchargez en toute
-                      sécurité.
+                      Money en CDF ou USD avec autorisation directe dans l&apos;application et
+                      téléchargement sécurisé après vérification.
                     </p>
                     <div className="mt-5 sm:mt-6 flex flex-wrap items-center gap-2.5 sm:gap-3">
                       <button
@@ -1063,7 +1165,7 @@ export default function App() {
                         </li>
                         <li className="flex items-center gap-2.5">
                           <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
-                          <span>Confirmation par SMS</span>
+                          <span>Autorisation directe dans l&apos;application</span>
                         </li>
                         <li className="flex items-center gap-2.5">
                           <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
@@ -1375,9 +1477,6 @@ export default function App() {
         }}
         onRemoveItem={handleRemoveItem}
         onCreateLockedOrder={handleCreateLockedOrder}
-        onGoToOrders={() => setActivePage('orders')}
-        onExpireOrder={handleExpireOrder}
-        smsDispatchByOrder={smsDispatchByOrder}
       />
 
       <AuthModal

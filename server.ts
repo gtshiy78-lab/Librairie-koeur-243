@@ -24,11 +24,17 @@ import {
   parseLubumbashiTimestamp,
 } from './server/dailyReport';
 import {
-  buildClientSmsPayload,
+  aggregateDailyReportJobStatus,
+  buildDailyReportSmsTasks,
+  computeDailyReportBackoffMs,
+  DAILY_REPORT_SMS_PAUSE_MS,
+  dispatchDailyReportTasksSequentially,
+  normalizeAdminPhonesList,
+} from './server/dailyReportDispatcher';
+import {
   isAlreadyDispatchedStatus,
   maskPhoneForLogs,
   sanitizeResponsePreview,
-  validateClientSmsPayload,
 } from './server/macrodroidClient';
 import {
   createDownloadTicket,
@@ -163,26 +169,36 @@ async function dispatchWebhookWithRetry(
 }
 
 // --- Validation Schemas ---
-// Backward compatible with existing Macro 3 & Macro 4 payloads; senderNumber is optional/nullable.
+// Supports both pre-extracted fields and rawSms-only forwarding from MacroDroid (senderNumber + rawSms).
 const MacrodroidConfirmSchema = z.object({
   payerName: z.string().max(160).optional().default(''),
   payerPhone: z.string().max(25).optional().nullable(),
   senderNumber: z.string().max(40).optional().nullable(),
-  amountReceived: z.union([z.number(), z.string().min(1)]),
-  currency: z.enum(['CDF', 'USD']),
-  transactionRef: z.string().min(3).max(100),
+  amountReceived: z.union([z.number(), z.string().min(1)]).optional().nullable(),
+  currency: z.enum(['CDF', 'USD']).optional().nullable(),
+  transactionRef: z.string().max(100).optional().nullable(),
   receivedAt: z.string().max(80).optional(),
   rawSms: z.string().min(3).max(1200),
 });
 
-const DispatchClientSmsSchema = z.object({
-  eventType: z.enum(['payment_instructions_sms', 'validation_code_sms']),
-  orderId: z.string().regex(/^LK-[A-Za-z0-9_-]{3,80}$/),
-  recipientPhone: z.string().regex(/^0[0-9]{9}$/),
-  currency: z.enum(['CDF', 'USD']).optional(),
-  amountDue: z.number().positive().max(50000000).optional(),
-  message: z.string().min(5).max(800).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+const RegisterOrderSchema = z.object({
+  id: z.string().regex(/^LK-[A-Za-z0-9_-]{3,80}$/),
+  currency: z.enum(['CDF', 'USD']),
+  subtotal: z.number().positive().max(50000000),
+  creditApplied: z.number().nonnegative().max(50000000),
+  amountDue: z.number().nonnegative().max(50000000),
+  payerPhone: z.string().regex(/^0[0-9]{9}$/),
+  payerName: z.string().max(120).optional(),
+  items: z
+    .array(
+      z.object({
+        bookId: z.string().min(1).max(128),
+        title: z.string().min(1).max(200),
+        unitPrice: z.number().positive().max(50000000),
+      }),
+    )
+    .min(1)
+    .max(25),
 });
 
 const MacrodroidSmsStatusSchema = z.object({
@@ -194,9 +210,12 @@ const MacrodroidSmsStatusSchema = z.object({
 });
 
 const MacrodroidReportStatusSchema = z.object({
-  jobId: z.string().min(3).max(80).optional(),
-  reportDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  status: z.enum(['macrodroid_received', 'sms_sent', 'failed']),
+  jobId: z.string().min(3).max(100),
+  reportDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  messageId: z.string().min(3).max(140),
+  messageIndex: z.number().int().positive(),
+  totalMessages: z.number().int().positive(),
+  status: z.enum(['message_sent', 'failed']),
   error: z.string().max(240).optional(),
 });
 
@@ -269,13 +288,6 @@ const DownloadTicketSchema = z.object({
   bookId: z.string().min(1).max(128),
   validationCode: z.string().regex(/^[0-9]{6}$/).optional(),
 });
-
-function formatServerMoney(amount: number, currency: 'CDF' | 'USD'): string {
-  if (currency === 'USD') {
-    return `${amount.toFixed(2).replace('.', ',')} USD`;
-  }
-  return `${Math.round(amount).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} FC`;
-}
 
 function getClientIpKey(req: Request): string {
   return String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
@@ -398,16 +410,17 @@ export function createApp(store = new KoeurDurableStore()) {
         return;
       }
 
-      const rawAmount =
-        typeof input.amountReceived === 'number'
-          ? Number.isFinite(input.amountReceived) && input.amountReceived > 0
-            ? input.amountReceived
-            : null
-          : parsePositiveNumber(input.amountReceived);
+      // Always parse the raw SMS on the server; extracted webhook fields are only optional hints.
+      const smsParsed = parseMobileMoneySms(input.rawSms);
 
-      const cleanRef = normalizeTransactionRef(input.transactionRef);
+      // Determine transaction reference (provided hint OR extracted from rawSms)
+      const explicitRefProvided =
+        typeof input.transactionRef === 'string' && input.transactionRef.trim().length > 0;
+      const cleanRef = explicitRefProvided
+        ? normalizeTransactionRef(input.transactionRef!)
+        : smsParsed.transactionRef || '';
 
-      if (!cleanRef || cleanRef.length < 3) {
+      if (explicitRefProvided && (!cleanRef || cleanRef.length < 3)) {
         store.appendAuditLog({
           id: `aud_${crypto.randomBytes(5).toString('hex')}`,
           at: new Date().toISOString(),
@@ -424,13 +437,26 @@ export function createApp(store = new KoeurDurableStore()) {
         return;
       }
 
-      if (rawAmount === null || rawAmount <= 0) {
+      // Determine amount (provided hint OR extracted from rawSms)
+      const explicitAmountProvided =
+        input.amountReceived !== undefined &&
+        input.amountReceived !== null &&
+        String(input.amountReceived).trim() !== '';
+      const rawAmount = explicitAmountProvided
+        ? typeof input.amountReceived === 'number'
+          ? Number.isFinite(input.amountReceived) && input.amountReceived > 0
+            ? input.amountReceived
+            : null
+          : parsePositiveNumber(String(input.amountReceived))
+        : smsParsed.amountReceived;
+
+      if (explicitAmountProvided && (rawAmount === null || rawAmount <= 0)) {
         store.appendAuditLog({
           id: `aud_${crypto.randomBytes(5).toString('hex')}`,
           at: new Date().toISOString(),
           actor: 'macrodroid_webhook',
           action: 'inbound_invalid_amount',
-          transactionRef: cleanRef,
+          transactionRef: cleanRef || undefined,
           newStatus: 'rejected',
           note: 'Montant reçu invalide (nul, négatif ou non numérique).',
         });
@@ -438,6 +464,53 @@ export function createApp(store = new KoeurDurableStore()) {
           status: 'rejected',
           paymentValidated: false,
           error: 'Montant reçu invalide (doit être strictement positif).',
+        });
+        return;
+      }
+
+      const resolvedCurrency = input.currency || smsParsed.currency || 'CDF';
+
+      // If no reference could be obtained at all from either payload or rawSms, record as rejected for audit
+      if (!cleanRef || !rawAmount || rawAmount <= 0 || !smsParsed.currency && !input.currency) {
+        const rejectedRecord: InboundConfirmationRecord = {
+          id: `cnf_${crypto.randomBytes(6).toString('hex')}`,
+          payerName: normalizeName(input.payerName || smsParsed.payerName || ''),
+          payerPhone: smsParsed.payerPhone,
+          amountReceived: rawAmount && rawAmount > 0 ? rawAmount : 0,
+          currency: resolvedCurrency,
+          transactionRef: cleanRef || `INVALID_${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+          receivedAt: parseLubumbashiTimestamp(input.receivedAt).iso,
+          rawSms: input.rawSms.trim(),
+          senderNumber: verifySmsSender(
+            input.senderNumber && !hasUnresolvedMacroToken(input.senderNumber)
+              ? input.senderNumber
+              : null,
+            DEFAULT_PUBLIC_CONFIG.trustedSmsSenders,
+          ).normalizedSender,
+          senderVerified: verifySmsSender(
+            input.senderNumber && !hasUnresolvedMacroToken(input.senderNumber)
+              ? input.senderNumber
+              : null,
+            DEFAULT_PUBLIC_CONFIG.trustedSmsSenders,
+          ).status,
+          formatDetected: smsParsed.formatDetected,
+          reconciliationStatus: 'rejected',
+          matchedOrderId: null,
+          candidateOrderIds: [],
+          decisionReason: `SMS mal formé ou informations manquantes : ${smsParsed.parseIssues.join(' ') || 'référence/montant/devise introuvables.'}`,
+          paymentValidated: false,
+          acknowledged: false,
+          ingestedAt: new Date().toISOString(),
+        };
+        store.addConfirmation(rejectedRecord, false);
+        res.status(202).json({
+          status: 'accepted',
+          message: 'SMS enregistré comme rejeté (informations insuffisantes ou format invalide).',
+          paymentValidated: false,
+          reconciliationStatus: 'rejected',
+          senderVerified: rejectedRecord.senderVerified,
+          decisionReason: rejectedRecord.decisionReason,
+          confirmationId: rejectedRecord.id,
         });
         return;
       }
@@ -461,8 +534,6 @@ export function createApp(store = new KoeurDurableStore()) {
         });
         return;
       }
-
-      const smsParsed = parseMobileMoneySms(input.rawSms);
       const cleanSenderInput =
         input.senderNumber && !hasUnresolvedMacroToken(input.senderNumber)
           ? input.senderNumber
@@ -491,10 +562,13 @@ export function createApp(store = new KoeurDurableStore()) {
       const receivedAtIso = parsedTime.iso;
       const receivedAtMs = parsedTime.ms;
 
+      // Always enforce overdue 20-minute expiration before reconciling
+      store.expireOverdueMirroredOrders();
+
       const decision = reconcileConfirmation(
         {
           transactionRef: cleanRef,
-          currency: input.currency,
+          currency: resolvedCurrency,
           amountReceived: rawAmount,
           payerName: normalizedPayerName,
           payerPhone: normalizedPhone,
@@ -513,7 +587,7 @@ export function createApp(store = new KoeurDurableStore()) {
         payerName: normalizedPayerName,
         payerPhone: normalizedPhone,
         amountReceived: rawAmount,
-        currency: input.currency,
+        currency: resolvedCurrency,
         transactionRef: cleanRef,
         receivedAt: receivedAtIso,
         rawSms: input.rawSms.trim(),
@@ -524,13 +598,30 @@ export function createApp(store = new KoeurDurableStore()) {
         matchedOrderId: decision.matchedOrderId,
         candidateOrderIds: decision.candidateOrderIds,
         decisionReason: decision.reason,
-        // Never report webhook ingestion alone as a validated payment to MacroDroid
+        // Server reconciliation decision (never taken by MacroDroid)
         paymentValidated: decision.paymentValidated,
         acknowledged: false,
         ingestedAt: new Date().toISOString(),
       };
 
       store.addConfirmation(record, true);
+
+      // Reflect server-side reconciliation outcome durably on the mirrored order(s)
+      if (decision.status === 'matched' && decision.matchedOrderId && decision.paymentValidated) {
+        store.updateMirroredOrder(decision.matchedOrderId, {
+          status: 'confirmed',
+          codeValidated: true,
+          surplusAmount: decision.surplusAmount,
+        });
+      } else if (decision.status === 'manual_review' && decision.candidateOrderIds.length > 0) {
+        for (const candidateId of decision.candidateOrderIds) {
+          const candidate = store.getMirroredOrders().find((o) => o.id === candidateId);
+          if (candidate && candidate.status === 'pending_payment') {
+            store.updateMirroredOrder(candidateId, { status: 'needs_review' });
+          }
+        }
+      }
+
       store.appendAuditLog({
         id: `aud_${crypto.randomBytes(5).toString('hex')}`,
         at: new Date().toISOString(),
@@ -634,184 +725,132 @@ export function createApp(store = new KoeurDurableStore()) {
   );
 
   /**
-   * Dispatches MacroDroid client SMS webhook (payment instructions or 6-digit validation code).
-   * Always sends canonical JSON keys expected by MacroDroid: "phone" (string preserving leading 0)
-   * and "smsText" (UTF-8 string). Never claims SMS sent merely because the webhook returned HTTP 2xx.
+   * Registers a newly created client order in the server durable mirror with an
+   * authoritative server-computed 20-minute expiration window.
+   * Never accepts client-supplied status or expiry overrides.
    */
   app.post(
-    '/api/macrodroid/dispatch-client-sms',
+    '/api/orders/register',
     requireFirebaseAuth,
-    async (req: AuthenticatedRequest, res: Response) => {
-      const uid = req.authUser?.uid || 'unknown';
-      if (isRateLimited(`sms_${uid}`, 5)) {
-        res.status(429).json({ error: 'Trop de requêtes SMS en une minute. Veuillez patienter.' });
+    (req: AuthenticatedRequest, res: Response) => {
+      if (!req.authUser) {
+        res.status(401).json({ error: 'Authentification requise.' });
         return;
       }
-
-      const parsed = DispatchClientSmsSchema.safeParse(req.body);
+      if (isRateLimited(`reg_order_${req.authUser.uid}`, 15)) {
+        res.status(429).json({ error: 'Trop de demandes de commande. Veuillez patienter.' });
+        return;
+      }
+      const parsed = RegisterOrderSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: 'Données SMS invalides (numéro 10 chiffres commençant par 0 requis).' });
+        res.status(400).json({ error: 'Données de commande invalides.' });
         return;
       }
-
-      const { eventType, orderId, recipientPhone, currency, amountDue, message, metadata } =
-        parsed.data;
-      const cfg = getServerConfig();
-      const email = req.authUser?.email?.toLowerCase() || '';
-      const isAdminCaller = Boolean(
-        req.authUser?.emailVerified && ADMIN_ALLOWLIST_EMAILS.includes(email),
-      );
-      const idempotencyKey = `${eventType}:${orderId}`;
-
-      const mirrored = store.getMirroredOrders().find((o) => o.id === orderId);
-      if (mirrored && !isAdminCaller && mirrored.userId !== uid) {
-        res.status(403).json({ error: 'Cette commande ne vous appartient pas.' });
-        return;
-      }
-
-      // Only verified admins can dispatch validation_code_sms
-      let finalMessage = '';
-      if (eventType === 'validation_code_sms') {
-        if (!isAdminCaller) {
-          res.status(403).json({ error: 'Seule l’administration peut envoyer un code de validation.' });
-          return;
-        }
-        if (!message) {
-          res.status(400).json({ error: 'Message de validation requis.' });
-          return;
-        }
-        finalMessage = message.trim();
-      } else {
-        // Prevent SMS relay abuse: NEVER forward arbitrary client-supplied SMS text.
-        const safeCurrency = currency || 'CDF';
-        const authoritativeAmount = mirrored?.amountDue ?? amountDue;
-        const authoritativeCurrency = mirrored?.currency ?? safeCurrency;
-        if (!authoritativeAmount || authoritativeAmount <= 0) {
-          res.status(400).json({ error: 'Montant de commande manquant ou invalide.' });
-          return;
-        }
-        finalMessage = `Librairie Kœur — Commande ${orderId}. Montant exact : ${formatServerMoney(authoritativeAmount, authoritativeCurrency)}. Envoyez au ${DEFAULT_PUBLIC_CONFIG.beneficiaryPhone} (${DEFAULT_PUBLIC_CONFIG.beneficiaryName}) sous ${DEFAULT_PUBLIC_CONFIG.paymentWindowMinutes} min.`;
-      }
-
-      // Deduplicate ONLY jobs that already succeeded at webhook/phone level so failed/queued jobs can retry cleanly.
-      const existingDispatchedJob = store.getOutboundJobs(250).find((j) => {
-        if (j.eventType !== eventType) return false;
-        const sameOrder = j.idempotencyKey === idempotencyKey || j.payload?.orderId === orderId;
-        if (!sameOrder) return false;
-        if (!isAlreadyDispatchedStatus(j.status)) return false;
-        return Date.now() - new Date(j.createdAt).getTime() < 60 * 60 * 1000;
-      });
-      if (existingDispatchedJob) {
-        res.status(200).json({
-          status:
-            existingDispatchedJob.status === 'sent'
-              ? 'webhook_dispatched'
-              : existingDispatchedJob.status,
-          jobId: existingDispatchedJob.id,
-          duplicateIgnored: true,
-          message: 'Demande SMS déjà transmise pour cette commande.',
+      const data = parsed.data;
+      if (data.currency === 'USD' && (!data.payerName || data.payerName.trim().length < 2)) {
+        res.status(400).json({
+          error: 'Le nom exact du titulaire Mobile Money est obligatoire en USD.',
         });
         return;
       }
-
-      const jobId = `job_${crypto.randomBytes(6).toString('hex')}`;
-      const payload = buildClientSmsPayload({
-        phone: recipientPhone,
-        smsText: finalMessage,
-        eventType,
-        macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.clientsEvents,
-        orderId,
-        jobId,
-        metadata: eventType === 'validation_code_sms' ? metadata || {} : {},
-      });
-
-      const payloadCheck = validateClientSmsPayload(payload);
-      if (!payloadCheck.ok) {
-        res.status(400).json({ error: payloadCheck.error || 'Charge utile SMS invalide.' });
+      if (Math.abs(data.amountDue - (data.subtotal - data.creditApplied)) > 0.01) {
+        res.status(400).json({ error: 'Incohérence dans le montant net à payer.' });
         return;
       }
-
-      const maskedPhone = maskPhoneForLogs(payload.phone);
-      const baseDiagnostics = {
-        maskedPhone,
-        hasPhone: true,
-        hasSmsText: true,
-        smsTextLength: payload.smsText.length,
-        idempotencyKey,
-        orderId,
-      };
-
-      const job: OutboundSmsJob = {
-        id: jobId,
-        target: 'clients',
-        eventType,
-        orderId,
-        idempotencyKey,
-        recipientPhones: [payload.phone],
-        payload,
-        status: 'queued',
-        attempts: 0,
-        diagnostics: baseDiagnostics,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-
-      if (!cfg.macrodroidWebhookClientsUrl) {
-        job.lastError = 'MACRODROID_WEBHOOK_CLIENTS_URL non configurée (mis en file d’attente).';
-        store.addOutboundJob(job);
-        console.info(
-          `[MacroDroid SMS] queued job=${job.id} event=${eventType} order=${orderId} phone=${maskedPhone} hasPhone=true hasSmsText=true len=${payload.smsText.length} reason=missing_webhook_url`,
-        );
-        res.status(202).json({
-          status: 'queued',
-          jobId: job.id,
-          diagnostics: baseDiagnostics,
-          message: 'Commande enregistrée. Demande SMS en attente (URL MacroDroid à configurer).',
-        });
-        return;
+      for (const item of data.items) {
+        if (!getCanonicalBook(item.bookId)) {
+          res.status(400).json({ error: 'Livre inconnu dans le catalogue officiel.' });
+          return;
+        }
       }
 
-      const result = await dispatchWebhookWithRetry(
-        cfg.macrodroidWebhookClientsUrl,
-        payload,
-        cfg.macrodroidWebhookSecret,
-      );
-      job.attempts = result.attempts;
-      // HTTP 2xx from trigger.macrodroid.com only proves webhook acceptance, NOT actual phone SMS send.
-      job.status = result.ok ? 'webhook_dispatched' : 'failed';
-      job.lastError = result.error;
-      job.diagnostics = {
-        ...baseDiagnostics,
-        ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
-        ...(result.responsePreview !== undefined ? { responsePreview: result.responsePreview } : {}),
+      const nowMs = Date.now();
+      const expiresAtMs = nowMs + DEFAULT_PUBLIC_CONFIG.paymentWindowMinutes * 60 * 1000;
+      const order: MirroredOrder = {
+        id: data.id,
+        userId: req.authUser.uid,
+        userEmail: req.authUser.email || 'client@librairiekoeur.cd',
+        userName: normalizeName(req.authUser.name || 'Client').slice(0, 120),
+        currency: data.currency,
+        subtotal: data.subtotal,
+        creditApplied: data.creditApplied,
+        amountDue: data.amountDue,
+        payerPhone: data.payerPhone,
+        ...(data.currency === 'USD' && data.payerName
+          ? { payerName: normalizeName(data.payerName) }
+          : {}),
+        status: 'pending_payment',
+        expiresAtMs,
+        items: data.items,
+        surplusAmount: 0,
+        surplusChoice: 'none',
+        refundStatus: 'none',
+        netRefundAmount: 0,
+        codeValidated: false,
+        createdAtIso: new Date(nowMs).toISOString(),
       };
-      job.updatedAt = new Date().toISOString();
-      store.addOutboundJob(job);
 
-      console.info(
-        `[MacroDroid SMS] ${job.status} job=${job.id} event=${eventType} order=${orderId} phone=${maskedPhone} hasPhone=true hasSmsText=true len=${payload.smsText.length} http=${result.httpStatus ?? 'ERR'} attempts=${result.attempts}`,
-      );
-
-      res.status(result.ok ? 200 : 202).json({
-        status: job.status,
-        jobId: job.id,
-        attempts: job.attempts,
-        diagnostics: job.diagnostics,
-        message: result.ok
-          ? 'Demande SMS transmise au webhook MacroDroid (envoi sur le téléphone en attente de confirmation).'
-          : 'Échec de transmission au webhook : demande conservée dans la file de réessai.',
+      const saved = store.upsertMirroredOrder(order);
+      res.status(201).json({
+        ok: true,
+        orderId: saved.id,
+        status: saved.status,
+        expiresAtMs: saved.expiresAtMs,
       });
     },
   );
 
   /**
-   * Optional phone-side callback from MacroDroid ("Librairie Kœur - Rapport quotidien")
-   * to confirm device receipt or real admin SMS send/failure.
+   * Returns authoritative server-reconciled status snapshots for the authenticated user's own orders ONLY.
+   */
+  app.get(
+    '/api/orders/my-statuses',
+    requireFirebaseAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      if (!req.authUser) {
+        res.status(401).json({ error: 'Authentification requise.' });
+        return;
+      }
+      store.expireOverdueMirroredOrders();
+      const mine = store
+        .getMirroredOrders()
+        .filter((o) => o.userId === req.authUser!.uid)
+        .map((o) => ({
+          id: o.id,
+          status: o.status,
+          expiresAtMs: o.expiresAtMs,
+          surplusAmount: o.surplusAmount ?? 0,
+          codeValidated: Boolean(o.codeValidated),
+        }));
+      res.json({ orders: mine });
+    },
+  );
+
+  /**
+   * Client SMS dispatch is permanently retired in favor of the in-app payment authorization screen.
+   */
+  app.post(
+    '/api/macrodroid/dispatch-client-sms',
+    requireFirebaseAuth,
+    (_req: AuthenticatedRequest, res: Response) => {
+      res.status(410).json({
+        disabled: true,
+        error:
+          'L’envoi de SMS aux clients est désactivé. Utilisez l’écran d’autorisation de paiement intégré dans Librairie Kœur.',
+      });
+    },
+  );
+
+  /**
+   * Phone-side callback from MacroDroid (Macro 2: "Librairie Kœur - Rapport quotidien")
+   * for ONE individual SMS task identified by messageId.
+   * Aggregates all task confirmations before marking the parent report as "sms_sent".
+   * Note: "message_sent" confirms MacroDroid executed the SMS send action, NOT carrier delivery.
    */
   app.post(
     '/api/macrodroid/report-status',
     (req: Request, res: Response, next) => {
-      if (isRateLimited(`report_status_ip_${getClientIpKey(req)}`, 30)) {
+      if (isRateLimited(`report_status_ip_${getClientIpKey(req)}`, 60)) {
         res.status(429).json({ error: 'Trop de requêtes de statut rapport.' });
         return;
       }
@@ -820,79 +859,132 @@ export function createApp(store = new KoeurDurableStore()) {
     requireMacrodroidSecret,
     (req: Request, res: Response) => {
       const parsed = MacrodroidReportStatusSchema.safeParse(req.body);
-      if (!parsed.success || (!parsed.data.jobId && !parsed.data.reportDate)) {
-        res.status(400).json({ error: 'Statut rapport invalide (jobId ou reportDate requis).' });
+      if (!parsed.success) {
+        res.status(400).json({
+          error:
+            'Charge utile callback invalide (jobId, reportDate, messageId, messageIndex, totalMessages, status requis).',
+          details: parsed.error.flatten().fieldErrors,
+        });
         return;
       }
-      const { jobId, reportDate, status, error } = parsed.data;
-      const targetJob = store.getAllOutboundJobs().find((j) => {
-        if (j.target !== 'daily_report') return false;
-        if (jobId && j.id === jobId) return true;
-        if (reportDate && j.reportDate === reportDate) return true;
-        return false;
-      });
-      if (!targetJob) {
-        res.status(404).json({ error: 'Rapport introuvable.' });
+      const { jobId, reportDate, messageId, messageIndex, totalMessages, status, error } =
+        parsed.data;
+
+      if (messageIndex > totalMessages) {
+        res.status(400).json({ error: 'Incohérence : messageIndex dépasse totalMessages.' });
         return;
       }
-      const nextStatus =
-        targetJob.status === 'sms_sent' && status === 'macrodroid_received'
-          ? 'sms_sent'
-          : status;
+
+      const task = store.getDailyReportTaskById(messageId);
+      if (!task) {
+        store.appendAuditLog({
+          id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+          at: new Date().toISOString(),
+          actor: 'macrodroid_phone',
+          action: 'daily_report_unknown_message',
+          note: `Callback rejeté : messageId inconnu (${sanitizeResponsePreview(messageId, 80)}).`,
+        });
+        res.status(404).json({ error: 'Tâche SMS (messageId) inconnue.' });
+        return;
+      }
+
+      if (task.jobId !== jobId) {
+        store.appendAuditLog({
+          id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+          at: new Date().toISOString(),
+          actor: 'macrodroid_phone',
+          action: 'daily_report_inconsistent_job',
+          note: `Callback rejeté : jobId incohérent pour messageId ${task.messageId}.`,
+        });
+        res.status(400).json({ error: 'Incohérence : jobId ne correspond pas à messageId.' });
+        return;
+      }
+
+      if (task.reportDate !== reportDate) {
+        res.status(400).json({ error: 'Incohérence : reportDate ne correspond pas à messageId.' });
+        return;
+      }
+
+      if (task.messageIndex !== messageIndex || task.totalMessages !== totalMessages) {
+        res.status(400).json({
+          error: 'Incohérence : messageIndex ou totalMessages ne correspond pas à la tâche enregistrée.',
+        });
+        return;
+      }
+
+      // Idempotence and anti-downgrade protection: never double-count or downgrade message_sent
+      if (task.status === 'message_sent') {
+        const aggExisting = aggregateDailyReportJobStatus(store, task.jobId);
+        res.json({
+          ok: true,
+          duplicate: status === 'message_sent',
+          ignoredDowngrade: status === 'failed',
+          jobId: task.jobId,
+          reportDate: task.reportDate,
+          messageId: task.messageId,
+          messageIndex: task.messageIndex,
+          totalMessages: task.totalMessages,
+          status: task.status,
+          reportStatus: aggExisting?.status ?? 'sms_sent',
+          sentTasksCount: aggExisting?.sentCount ?? 0,
+          totalTasksCount: aggExisting?.totalTasks ?? 0,
+          failedTasksCount: aggExisting?.failedCount ?? 0,
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
       const sanitizedError = error ? sanitizeResponsePreview(error, 200) : undefined;
-      store.updateOutboundJob(targetJob.id, {
-        status: nextStatus,
-        lastError:
-          nextStatus === 'failed'
-            ? sanitizedError || 'Échec signalé par le téléphone MacroDroid.'
-            : undefined,
-        diagnostics: {
-          maskedPhone:
-            targetJob.diagnostics?.maskedPhone ||
-            targetJob.recipientPhones.map((p) => maskPhoneForLogs(p)).join(', '),
-          hasPhone: targetJob.recipientPhones.length > 0,
-          hasSmsText: Boolean(targetJob.payload?.smsText),
-          smsTextLength:
-            targetJob.diagnostics?.smsTextLength ??
-            String(targetJob.payload?.smsText || '').length,
-          adminPhonesCount: targetJob.recipientPhones.length,
-          maskedAdminPhones: targetJob.recipientPhones.map((p) => maskPhoneForLogs(p)),
-          hasSmsParts: Array.isArray(targetJob.payload?.smsParts),
-          smsPartsCount: targetJob.smsPartsCount,
-          httpStatus: targetJob.diagnostics?.httpStatus,
-          responsePreview: targetJob.diagnostics?.responsePreview,
-          phoneConfirmedAt: new Date().toISOString(),
-          ...(sanitizedError ? { phoneError: sanitizedError } : {}),
-        },
-        updatedAt: new Date().toISOString(),
-      });
-      if (targetJob.reportDate) {
-        const storedReport = store
-          .getDailyReports(90)
-          .find((r) => r.reportDate === targetJob.reportDate);
-        if (storedReport) {
-          store.saveDailyReport(
-            { ...storedReport, dispatchStatus: nextStatus },
-            nextStatus === 'sms_sent' || nextStatus === 'macrodroid_received',
-          );
-        }
+      if (status === 'message_sent') {
+        store.updateDailyReportTask(task.messageId, {
+          status: 'message_sent',
+          confirmedAt: nowIso,
+          lastError: undefined,
+          nextRetryAtMs: undefined,
+          updatedAt: nowIso,
+        });
+      } else {
+        const nextAttempts = Math.max(1, task.attempts || 1);
+        store.updateDailyReportTask(task.messageId, {
+          status: 'failed',
+          lastError: sanitizedError || 'Échec d’exécution SMS signalé par MacroDroid.',
+          nextRetryAtMs: Date.now() + computeDailyReportBackoffMs(nextAttempts),
+          updatedAt: nowIso,
+        });
       }
+
+      const agg = aggregateDailyReportJobStatus(store, task.jobId);
       store.appendAuditLog({
         id: `aud_${crypto.randomBytes(5).toString('hex')}`,
-        at: new Date().toISOString(),
+        at: nowIso,
         actor: 'macrodroid_phone',
-        action: 'daily_report_status_callback',
-        note: `Rapport ${targetJob.reportDate || targetJob.id} -> ${nextStatus}${sanitizedError ? ` (${sanitizedError})` : ''}`,
+        action: 'daily_report_message_callback',
+        note: `Rapport ${task.reportDate} (${task.jobId}) msg ${task.messageIndex}/${task.totalMessages} (${task.messageId}) -> ${status} | agrégat=${agg?.status ?? 'inconnu'} (${agg?.sentCount ?? 0}/${agg?.totalTasks ?? 0})${sanitizedError ? ` | ${sanitizedError}` : ''}`,
       });
-      res.json({ ok: true, jobId: targetJob.id, reportDate: targetJob.reportDate, status: nextStatus });
+
+      res.json({
+        ok: true,
+        duplicate: false,
+        jobId: task.jobId,
+        reportDate: task.reportDate,
+        messageId: task.messageId,
+        messageIndex: task.messageIndex,
+        totalMessages: task.totalMessages,
+        status,
+        reportStatus: agg?.status ?? 'webhook_dispatched',
+        sentTasksCount: agg?.sentCount ?? 0,
+        totalTasksCount: agg?.totalTasks ?? 0,
+        failedTasksCount: agg?.failedCount ?? 0,
+        note: 'message_sent confirme l’action d’envoi dans MacroDroid, pas la livraison opérateur.',
+      });
     },
   );
 
   /**
-   * Dispatches daily 18:00 Africa/Lubumbashi report webhook to admin phones.
-   * Uses official event contract: "librairie_koeur_rapport".
-   * Keeps smsText, smsParts, and metrics strictly synchronized from authoritative server data.
-   * Deduplicates sends per reportDate unless forceResend=true.
+   * Dispatches daily 18:00 Africa/Lubumbashi report as INDIVIDUAL SMS tasks to Macro 2.
+   * One webhook call = one single SMS (strict 7-field JSON payload with leading-0 phone string).
+   * Preserves per-recipient sequence order with a 2-second pause between triggers.
+   * A report is marked "sms_sent" ONLY after every task confirms "message_sent" via callback.
    */
   app.post(
     '/api/macrodroid/send-daily-report',
@@ -911,7 +1003,16 @@ export function createApp(store = new KoeurDurableStore()) {
         res.status(409).json({
           status: 'already_sent',
           reportDate,
-          error: `Le rapport du ${reportDate} a déjà été transmis aux administrateurs.`,
+          error: `Le rapport du ${reportDate} a déjà été confirmé envoyé aux administrateurs.`,
+        });
+        return;
+      }
+
+      const { validPhones, invalidPhones } = normalizeAdminPhonesList(cfg.adminPhones);
+      if (invalidPhones.length > 0) {
+        res.status(400).json({
+          status: 'failed',
+          error: 'Un ou plusieurs numéros administrateurs sont invalides (10 chiffres avec zéro initial requis).',
         });
         return;
       }
@@ -920,57 +1021,73 @@ export function createApp(store = new KoeurDurableStore()) {
         reportDate,
         confirmations: store.getAllConfirmations(),
         orders: store.getMirroredOrders(),
-        adminPhones: cfg.adminPhones,
+        adminPhones: validPhones,
       });
 
       const jobId = `rpt_${crypto.randomBytes(6).toString('hex')}`;
-      const payload: Record<string, unknown> = {
-        event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
-        macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.dailyReport,
+      const nowIso = new Date().toISOString();
+      const maskedAdmins = validPhones.map((p) => maskPhoneForLogs(p));
+
+      const tasks = buildDailyReportSmsTasks({
         jobId,
         reportDate,
-        adminPhones: cfg.adminPhones,
+        adminPhones: validPhones,
         smsText: built.smsText,
         smsParts: built.smsParts,
-        metrics: built.metrics,
-        timezone: 'Africa/Lubumbashi',
-        generatedAt: new Date().toISOString(),
-      };
+        nowIso,
+      });
 
-      const maskedAdmins = cfg.adminPhones.map((p) => maskPhoneForLogs(p));
       const baseDiagnostics = {
         maskedPhone: maskedAdmins.join(', ') || 'AUCUN',
-        hasPhone: cfg.adminPhones.length > 0,
+        hasPhone: validPhones.length > 0,
         hasSmsText: built.smsText.length > 0,
         smsTextLength: built.smsText.length,
-        adminPhonesCount: cfg.adminPhones.length,
+        adminPhonesCount: validPhones.length,
         maskedAdminPhones: maskedAdmins,
         hasSmsParts: built.smsParts.length > 0,
         smsPartsCount: built.smsParts.length,
+        totalTasksCount: tasks.length,
+        dispatchedTasksCount: 0,
+        sentTasksCount: 0,
+        failedTasksCount: 0,
       };
 
       const job: OutboundSmsJob = {
         id: jobId,
         target: 'daily_report',
         eventType: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
-        recipientPhones: cfg.adminPhones,
-        payload,
+        recipientPhones: validPhones,
+        payload: {
+          event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+          jobId,
+          reportDate,
+          smsText: built.smsText,
+          smsParts: built.smsParts,
+          metrics: built.metrics,
+          timezone: 'Africa/Lubumbashi',
+          generatedAt: nowIso,
+        },
         status: 'queued',
         attempts: 0,
         diagnostics: baseDiagnostics,
         reportDate,
         smsPartsCount: built.smsParts.length,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        totalTasksCount: tasks.length,
+        dispatchedTasksCount: 0,
+        sentTasksCount: 0,
+        failedTasksCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
 
-      if (cfg.adminPhones.length === 0) {
+      if (validPhones.length === 0) {
         job.status = 'failed';
         job.lastError = 'Aucun numéro administrateur configuré (ADMIN_PHONE_1 requis).';
         store.addOutboundJob(job);
         store.saveDailyReport(
           {
             reportDate,
+            jobId,
             totalOrders: built.metrics.paidOrdersCount,
             totalBooksSold: built.metrics.totalBooksSold,
             salesCdf: built.metrics.totalCdfReceived,
@@ -981,7 +1098,10 @@ export function createApp(store = new KoeurDurableStore()) {
             smsParts: built.smsParts,
             adminPhones: [],
             dispatchStatus: 'failed',
-            createdAt: new Date().toISOString(),
+            totalTasksCount: 0,
+            sentTasksCount: 0,
+            failedTasksCount: 0,
+            createdAt: nowIso,
           },
           false,
         );
@@ -991,62 +1111,19 @@ export function createApp(store = new KoeurDurableStore()) {
           event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
           adminPhonesCount: 0,
           smsPartsCount: built.smsParts.length,
+          totalTasksCount: 0,
           error: job.lastError,
         });
         return;
       }
 
-      if (!cfg.macrodroidWebhookDailyReportUrl) {
-        job.lastError = 'MACRODROID_WEBHOOK_DAILY_REPORT_URL non configurée.';
-        store.addOutboundJob(job);
-        store.saveDailyReport(
-          {
-            reportDate,
-            totalOrders: built.metrics.paidOrdersCount,
-            totalBooksSold: built.metrics.totalBooksSold,
-            salesCdf: built.metrics.totalCdfReceived,
-            salesUsd: built.metrics.totalUsdReceived,
-            receivedCdf: built.metrics.totalCdfReceived,
-            receivedUsd: built.metrics.totalUsdReceived,
-            smsText: built.smsText,
-            smsParts: built.smsParts,
-            adminPhones: cfg.adminPhones,
-            dispatchStatus: 'queued',
-            createdAt: new Date().toISOString(),
-          },
-          false,
-        );
-        res.status(202).json({
-          status: 'queued',
-          jobId: job.id,
-          event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
-          adminPhonesCount: cfg.adminPhones.length,
-          smsPartsCount: built.smsParts.length,
-          diagnostics: baseDiagnostics,
-          message: 'Rapport généré et mis en file d’attente (URL webhook rapport à configurer).',
-        });
-        return;
-      }
-
-      const result = await dispatchWebhookWithRetry(
-        cfg.macrodroidWebhookDailyReportUrl,
-        payload,
-        cfg.macrodroidWebhookSecret,
-      );
-      job.attempts = result.attempts;
-      // HTTP 2xx from trigger.macrodroid.com confirms webhook acceptance, NOT real admin SMS delivery.
-      job.status = result.ok ? 'webhook_dispatched' : 'failed';
-      job.lastError = result.error;
-      job.diagnostics = {
-        ...baseDiagnostics,
-        ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
-        ...(result.responsePreview !== undefined ? { responsePreview: result.responsePreview } : {}),
-      };
-      job.updatedAt = new Date().toISOString();
+      // Persist parent job and ALL individual SMS tasks BEFORE calling MacroDroid
       store.addOutboundJob(job);
+      store.addDailyReportTasks(tasks);
       store.saveDailyReport(
         {
           reportDate,
+          jobId,
           totalOrders: built.metrics.paidOrdersCount,
           totalBooksSold: built.metrics.totalBooksSold,
           salesCdf: built.metrics.totalCdfReceived,
@@ -1055,28 +1132,64 @@ export function createApp(store = new KoeurDurableStore()) {
           receivedUsd: built.metrics.totalUsdReceived,
           smsText: built.smsText,
           smsParts: built.smsParts,
-          adminPhones: cfg.adminPhones,
-          dispatchStatus: job.status,
-          createdAt: new Date().toISOString(),
+          adminPhones: validPhones,
+          dispatchStatus: 'queued',
+          totalTasksCount: tasks.length,
+          sentTasksCount: 0,
+          failedTasksCount: 0,
+          createdAt: nowIso,
         },
-        result.ok,
+        false,
       );
+
+      if (!cfg.macrodroidWebhookDailyReportUrl) {
+        res.status(202).json({
+          status: 'queued',
+          jobId: job.id,
+          event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+          adminPhonesCount: validPhones.length,
+          smsPartsCount: built.smsParts.length,
+          totalTasksCount: tasks.length,
+          diagnostics: baseDiagnostics,
+          message:
+            'Rapport généré en tâches SMS individuelles et mis en file d’attente (URL webhook rapport à configurer).',
+        });
+        return;
+      }
+
+      const dispatchSummary = await dispatchDailyReportTasksSequentially({
+        tasks,
+        webhookUrl: cfg.macrodroidWebhookDailyReportUrl,
+        secret: cfg.macrodroidWebhookSecret,
+        store,
+        dispatchFn: dispatchWebhookWithRetry,
+        pauseMs: DAILY_REPORT_SMS_PAUSE_MS,
+        respectBackoff: false,
+        maxAttemptsPerCall: 2,
+      });
+      const agg = dispatchSummary.aggregatedByJob[jobId];
+      const finalStatus = agg?.status ?? 'queued';
+      const updatedJob = store.getAllOutboundJobs().find((j) => j.id === jobId);
 
       console.info(
-        `[MacroDroid Rapport] ${job.status} job=${job.id} date=${reportDate} admins=${cfg.adminPhones.length} parts=${built.smsParts.length} len=${built.smsText.length} http=${result.httpStatus ?? 'ERR'} attempts=${result.attempts}`,
+        `[MacroDroid Rapport] ${finalStatus} job=${job.id} date=${reportDate} admins=${validPhones.length} tasks=${tasks.length} dispatched=${dispatchSummary.succeeded} failed=${dispatchSummary.failed}`,
       );
 
-      res.status(result.ok ? 200 : 202).json({
-        status: job.status,
+      res.status(dispatchSummary.failed === 0 ? 200 : 202).json({
+        status: finalStatus,
         jobId: job.id,
         event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
-        adminPhonesCount: cfg.adminPhones.length,
+        adminPhonesCount: validPhones.length,
         smsPartsCount: built.smsParts.length,
-        attempts: job.attempts,
-        diagnostics: job.diagnostics,
-        message: result.ok
-          ? 'Rapport quotidien transmis au webhook MacroDroid (envoi SMS sur le téléphone en attente de confirmation).'
-          : 'Échec de transmission du rapport : conservé en file d’attente pour nouvelle tentative.',
+        totalTasksCount: tasks.length,
+        dispatchedTasksCount: dispatchSummary.succeeded,
+        sentTasksCount: agg?.sentCount ?? 0,
+        failedTasksCount: dispatchSummary.failed,
+        diagnostics: updatedJob?.diagnostics ?? baseDiagnostics,
+        message:
+          dispatchSummary.failed === 0
+            ? `${dispatchSummary.succeeded} SMS individuel(s) transmis à MacroDroid (en attente des confirmations message_sent).`
+            : `${dispatchSummary.succeeded}/${tasks.length} SMS transmis ; ${dispatchSummary.failed} tâche(s) conservée(s) en file pour reprise.`,
       });
     },
   );
@@ -1158,6 +1271,7 @@ export function createApp(store = new KoeurDurableStore()) {
     '/api/admin/integration-status',
     requireAdminAuth,
     (_req: AuthenticatedRequest, res: Response) => {
+      store.expireOverdueMirroredOrders();
       const cfg = getServerConfig();
       const lub = getLubumbashiNow();
       res.json({
@@ -1182,6 +1296,17 @@ export function createApp(store = new KoeurDurableStore()) {
           const maskedAdmins = job.recipientPhones.map((p) => maskPhoneForLogs(p));
           const phoneValue = String(job.payload?.phone || job.payload?.recipientPhone || job.recipientPhones[0] || '');
           const textValue = String(job.payload?.smsText || job.payload?.message || '');
+          const reportTasks = isDailyReport ? store.getDailyReportTasksByJobId(job.id) : [];
+          const totalTasksCount = isDailyReport ? (reportTasks.length || job.totalTasksCount || 0) : undefined;
+          const dispatchedTasksCount = isDailyReport
+            ? reportTasks.filter((t) => t.status === 'webhook_dispatched').length
+            : undefined;
+          const sentTasksCount = isDailyReport
+            ? reportTasks.filter((t) => t.status === 'message_sent').length
+            : undefined;
+          const failedTasksCount = isDailyReport
+            ? reportTasks.filter((t) => t.status === 'failed').length
+            : undefined;
           return {
             id: job.id,
             target: job.target,
@@ -1204,6 +1329,10 @@ export function createApp(store = new KoeurDurableStore()) {
                     maskedAdminPhones: maskedAdmins,
                     hasSmsParts: Array.isArray(job.payload?.smsParts),
                     smsPartsCount: job.smsPartsCount,
+                    totalTasksCount,
+                    dispatchedTasksCount,
+                    sentTasksCount,
+                    failedTasksCount,
                   }
                 : {}),
               idempotencyKey: job.idempotencyKey,
@@ -1215,12 +1344,37 @@ export function createApp(store = new KoeurDurableStore()) {
             },
             reportDate: job.reportDate,
             smsPartsCount: job.smsPartsCount,
+            ...(isDailyReport
+              ? {
+                  totalTasksCount,
+                  dispatchedTasksCount,
+                  sentTasksCount,
+                  failedTasksCount,
+                  tasks: reportTasks.map((t) => ({
+                    messageId: t.messageId,
+                    jobId: t.jobId,
+                    reportDate: t.reportDate,
+                    maskedPhone: maskPhoneForLogs(t.phone),
+                    messageIndex: t.messageIndex,
+                    totalMessages: t.totalMessages,
+                    smsLength: t.smsText.length,
+                    status: t.status,
+                    attempts: t.attempts,
+                    httpStatus: t.httpStatus,
+                    lastError: t.lastError,
+                    dispatchedAt: t.dispatchedAt,
+                    confirmedAt: t.confirmedAt,
+                    updatedAt: t.updatedAt,
+                  })),
+                }
+              : {}),
             createdAt: job.createdAt,
             updatedAt: job.updatedAt,
           };
         }),
         dailyReports: store.getDailyReports(30).map((r) => ({
           reportDate: r.reportDate,
+          jobId: r.jobId,
           totalOrders: r.totalOrders,
           totalBooksSold: r.totalBooksSold,
           salesCdf: r.salesCdf,
@@ -1228,6 +1382,9 @@ export function createApp(store = new KoeurDurableStore()) {
           receivedCdf: r.receivedCdf,
           receivedUsd: r.receivedUsd,
           smsPartsCount: r.smsParts.length,
+          totalTasksCount: r.totalTasksCount,
+          sentTasksCount: r.sentTasksCount,
+          failedTasksCount: r.failedTasksCount,
           dispatchStatus: r.dispatchStatus,
           createdAt: r.createdAt,
         })),
@@ -1281,35 +1438,31 @@ export function createApp(store = new KoeurDurableStore()) {
             : cfg.macrodroidWebhookDailyReportUrl;
         if (!url) continue;
 
-        let retryPayload: Record<string, unknown> = job.payload;
-        if (job.target === 'clients') {
-          const phone = String(job.payload?.phone || job.payload?.recipientPhone || job.recipientPhones[0] || '');
-          const smsText = String(job.payload?.smsText || job.payload?.message || '');
-          const orderId = String(job.orderId || job.payload?.orderId || 'LK-RETRY');
-          if (job.eventType === 'payment_instructions_sms' || job.eventType === 'validation_code_sms') {
-            retryPayload = buildClientSmsPayload({
-              phone,
-              smsText,
-              eventType: job.eventType,
-              macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.clientsEvents,
-              orderId,
-              jobId: job.id,
-              metadata: (job.payload?.metadata as Record<string, unknown>) || {},
-            });
-          }
-          const check = validateClientSmsPayload({
-            phone: retryPayload.phone,
-            smsText: retryPayload.smsText,
+        // Client SMS sending is retired; only retry daily_report jobs.
+        if (job.target === 'clients') continue;
+
+        if (job.target === 'daily_report') {
+          // Macro 2: retry ONLY pending/failed individual SMS tasks in sequence (never re-sends finished ones)
+          const pendingTasks = store
+            .getDailyReportTasksByJobId(job.id)
+            .filter((t) => t.status === 'queued' || t.status === 'failed');
+          if (pendingTasks.length === 0) continue;
+          const retryRes = await dispatchDailyReportTasksSequentially({
+            tasks: pendingTasks,
+            webhookUrl: url,
+            secret: cfg.macrodroidWebhookSecret,
+            store,
+            dispatchFn: dispatchWebhookWithRetry,
+            pauseMs: DAILY_REPORT_SMS_PAUSE_MS,
+            respectBackoff: false,
+            maxAttemptsPerCall: 2,
           });
-          if (!check.ok) {
-            store.updateOutboundJob(job.id, {
-              status: 'failed',
-              lastError: check.error,
-              updatedAt: new Date().toISOString(),
-            });
-            continue;
-          }
+          retried += retryRes.dispatched;
+          succeeded += retryRes.succeeded;
+          continue;
         }
+
+        const retryPayload: Record<string, unknown> = job.payload;
 
         retried++;
         const resCall = await dispatchWebhookWithRetry(
@@ -1319,53 +1472,25 @@ export function createApp(store = new KoeurDurableStore()) {
           2,
         );
         const nextStatus = resCall.ok ? 'webhook_dispatched' : 'failed';
-        const maskedAdmins = job.recipientPhones.map((p) => maskPhoneForLogs(p));
         store.updateOutboundJob(job.id, {
           payload: retryPayload,
           attempts: job.attempts + resCall.attempts,
           status: nextStatus,
           lastError: resCall.error,
-          diagnostics:
-            job.target === 'clients'
-              ? {
-                  maskedPhone: maskPhoneForLogs(String(retryPayload.phone || '')),
-                  hasPhone: true,
-                  hasSmsText: true,
-                  smsTextLength: String(retryPayload.smsText || '').length,
-                  idempotencyKey: job.idempotencyKey,
-                  orderId: job.orderId,
-                  ...(resCall.httpStatus !== undefined ? { httpStatus: resCall.httpStatus } : {}),
-                  ...(resCall.responsePreview !== undefined
-                    ? { responsePreview: resCall.responsePreview }
-                    : {}),
-                }
-              : {
-                  maskedPhone: maskedAdmins.join(', ') || 'AUCUN',
-                  hasPhone: job.recipientPhones.length > 0,
-                  hasSmsText: Boolean(retryPayload.smsText),
-                  smsTextLength: String(retryPayload.smsText || '').length,
-                  adminPhonesCount: job.recipientPhones.length,
-                  maskedAdminPhones: maskedAdmins,
-                  hasSmsParts: Array.isArray(retryPayload.smsParts),
-                  smsPartsCount: job.smsPartsCount,
-                  ...(resCall.httpStatus !== undefined ? { httpStatus: resCall.httpStatus } : {}),
-                  ...(resCall.responsePreview !== undefined
-                    ? { responsePreview: resCall.responsePreview }
-                    : {}),
-                },
+          diagnostics: {
+            maskedPhone: maskPhoneForLogs(String(retryPayload.phone || '')),
+            hasPhone: true,
+            hasSmsText: true,
+            smsTextLength: String(retryPayload.smsText || '').length,
+            idempotencyKey: job.idempotencyKey,
+            orderId: job.orderId,
+            ...(resCall.httpStatus !== undefined ? { httpStatus: resCall.httpStatus } : {}),
+            ...(resCall.responsePreview !== undefined
+              ? { responsePreview: resCall.responsePreview }
+              : {}),
+          },
           updatedAt: new Date().toISOString(),
         });
-        if (job.target === 'daily_report' && job.reportDate) {
-          const existingReport = store
-            .getDailyReports(90)
-            .find((r) => r.reportDate === job.reportDate);
-          if (existingReport) {
-            store.saveDailyReport(
-              { ...existingReport, dispatchStatus: nextStatus },
-              resCall.ok,
-            );
-          }
-        }
         if (resCall.ok) succeeded++;
       }
       res.json({ retried, succeeded });
@@ -1505,133 +1630,187 @@ export function createApp(store = new KoeurDurableStore()) {
 }
 
 function startDailyReportScheduler(store: KoeurDurableStore) {
-  let lastAutoAttemptMs = 0;
+  let schedulerBusy = false;
   let lastQueuedLogDate = '';
 
   setInterval(async () => {
-    const lub = getLubumbashiNow();
-    if (lub.time < '18:00') return;
-    if (store.getLastScheduledDailyReportDate() === lub.date) return;
-    if (store.hasReportBeenSent(lub.date)) {
-      store.setLastScheduledDailyReportDate(lub.date);
-      return;
-    }
+    if (schedulerBusy) return;
+    schedulerBusy = true;
+    try {
+      store.expireOverdueMirroredOrders();
+      const cfg = getServerConfig();
 
-    const nowMs = Date.now();
-    // Retry cooldown: avoid spamming webhook/logs every 30s if a transient failure occurs
-    if (nowMs - lastAutoAttemptMs < 15 * 60 * 1000) return;
-
-    const cfg = getServerConfig();
-    if (!cfg.macrodroidWebhookDailyReportUrl || cfg.adminPhones.length === 0) {
-      if (lastQueuedLogDate !== lub.date) {
-        lastQueuedLogDate = lub.date;
-        const built = buildDailyReport({
-          reportDate: lub.date,
-          confirmations: store.getAllConfirmations(),
-          orders: store.getMirroredOrders(),
-          adminPhones: cfg.adminPhones,
-        });
-        store.saveDailyReport(
-          {
-            reportDate: lub.date,
-            totalOrders: built.metrics.paidOrdersCount,
-            totalBooksSold: built.metrics.totalBooksSold,
-            salesCdf: built.metrics.totalCdfReceived,
-            salesUsd: built.metrics.totalUsdReceived,
-            receivedCdf: built.metrics.totalCdfReceived,
-            receivedUsd: built.metrics.totalUsdReceived,
-            smsText: built.smsText,
-            smsParts: built.smsParts,
-            adminPhones: cfg.adminPhones,
-            dispatchStatus: cfg.adminPhones.length === 0 ? 'failed' : 'queued',
-            createdAt: new Date().toISOString(),
-          },
-          false,
-        );
+      // 1) Automatically recover pending/failed individual Macro 2 SMS tasks whose backoff elapsed
+      if (cfg.macrodroidWebhookDailyReportUrl) {
+        const nowMs = Date.now();
+        const dueTasks = store
+          .getPendingDailyReportTasks()
+          .filter((t) => !t.nextRetryAtMs || nowMs >= t.nextRetryAtMs);
+        if (dueTasks.length > 0) {
+          await dispatchDailyReportTasksSequentially({
+            tasks: dueTasks,
+            webhookUrl: cfg.macrodroidWebhookDailyReportUrl,
+            secret: cfg.macrodroidWebhookSecret,
+            store,
+            dispatchFn: dispatchWebhookWithRetry,
+            pauseMs: DAILY_REPORT_SMS_PAUSE_MS,
+            respectBackoff: true,
+            maxAttemptsPerCall: 2,
+            nowMs,
+          });
+        }
       }
-      return;
-    }
 
-    lastAutoAttemptMs = nowMs;
-    const built = buildDailyReport({
-      reportDate: lub.date,
-      confirmations: store.getAllConfirmations(),
-      orders: store.getMirroredOrders(),
-      adminPhones: cfg.adminPhones,
-    });
+      // 2) Create & dispatch today's 18:00 Africa/Lubumbashi report batch ONCE per day
+      const lub = getLubumbashiNow();
+      if (lub.time < '18:00') return;
+      if (store.getLastScheduledDailyReportDate() === lub.date) return;
+      if (store.hasReportBeenSent(lub.date)) {
+        store.setLastScheduledDailyReportDate(lub.date);
+        return;
+      }
 
-    const jobId = `sched_${crypto.randomBytes(5).toString('hex')}`;
-    const payload: Record<string, unknown> = {
-      event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
-      macroId: DEFAULT_PUBLIC_CONFIG.provisionalMacroIds.dailyReport,
-      jobId,
-      reportDate: lub.date,
-      adminPhones: cfg.adminPhones,
-      smsText: built.smsText,
-      smsParts: built.smsParts,
-      metrics: built.metrics,
-      timezone: 'Africa/Lubumbashi',
-      generatedAt: new Date().toISOString(),
-    };
+      const existingTodayJob = store
+        .getAllOutboundJobs()
+        .find((j) => j.target === 'daily_report' && j.reportDate === lub.date);
+      if (existingTodayJob) {
+        // Avoid duplicating today's tasks while waiting for callbacks or retrying failed tasks
+        store.setLastScheduledDailyReportDate(lub.date);
+        return;
+      }
 
-    const maskedAdmins = cfg.adminPhones.map((p) => maskPhoneForLogs(p));
-    const resCall = await dispatchWebhookWithRetry(
-      cfg.macrodroidWebhookDailyReportUrl,
-      payload,
-      cfg.macrodroidWebhookSecret,
-      3,
-    );
-    const jobStatus = resCall.ok ? 'webhook_dispatched' : 'failed';
-    const job: OutboundSmsJob = {
-      id: jobId,
-      target: 'daily_report',
-      eventType: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
-      recipientPhones: cfg.adminPhones,
-      payload,
-      status: jobStatus,
-      attempts: resCall.attempts,
-      lastError: resCall.error,
-      diagnostics: {
-        maskedPhone: maskedAdmins.join(', '),
-        hasPhone: true,
-        hasSmsText: built.smsText.length > 0,
-        smsTextLength: built.smsText.length,
-        adminPhonesCount: cfg.adminPhones.length,
-        maskedAdminPhones: maskedAdmins,
-        hasSmsParts: built.smsParts.length > 0,
-        smsPartsCount: built.smsParts.length,
-        ...(resCall.httpStatus !== undefined ? { httpStatus: resCall.httpStatus } : {}),
-        ...(resCall.responsePreview !== undefined ? { responsePreview: resCall.responsePreview } : {}),
-      },
-      reportDate: lub.date,
-      smsPartsCount: built.smsParts.length,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    store.addOutboundJob(job);
-    store.saveDailyReport(
-      {
+      const { validPhones } = normalizeAdminPhonesList(cfg.adminPhones);
+      if (!cfg.macrodroidWebhookDailyReportUrl || validPhones.length === 0) {
+        if (lastQueuedLogDate !== lub.date) {
+          lastQueuedLogDate = lub.date;
+          const built = buildDailyReport({
+            reportDate: lub.date,
+            confirmations: store.getAllConfirmations(),
+            orders: store.getMirroredOrders(),
+            adminPhones: validPhones,
+          });
+          store.saveDailyReport(
+            {
+              reportDate: lub.date,
+              totalOrders: built.metrics.paidOrdersCount,
+              totalBooksSold: built.metrics.totalBooksSold,
+              salesCdf: built.metrics.totalCdfReceived,
+              salesUsd: built.metrics.totalUsdReceived,
+              receivedCdf: built.metrics.totalCdfReceived,
+              receivedUsd: built.metrics.totalUsdReceived,
+              smsText: built.smsText,
+              smsParts: built.smsParts,
+              adminPhones: validPhones,
+              dispatchStatus: validPhones.length === 0 ? 'failed' : 'queued',
+              createdAt: new Date().toISOString(),
+            },
+            false,
+          );
+        }
+        return;
+      }
+
+      const built = buildDailyReport({
         reportDate: lub.date,
-        totalOrders: built.metrics.paidOrdersCount,
-        totalBooksSold: built.metrics.totalBooksSold,
-        salesCdf: built.metrics.totalCdfReceived,
-        salesUsd: built.metrics.totalUsdReceived,
-        receivedCdf: built.metrics.totalCdfReceived,
-        receivedUsd: built.metrics.totalUsdReceived,
+        confirmations: store.getAllConfirmations(),
+        orders: store.getMirroredOrders(),
+        adminPhones: validPhones,
+      });
+
+      const jobId = `sched_${crypto.randomBytes(5).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      const tasks = buildDailyReportSmsTasks({
+        jobId,
+        reportDate: lub.date,
+        adminPhones: validPhones,
         smsText: built.smsText,
         smsParts: built.smsParts,
-        adminPhones: cfg.adminPhones,
-        dispatchStatus: jobStatus,
-        createdAt: new Date().toISOString(),
-      },
-      resCall.ok,
-    );
-    if (resCall.ok) {
+        nowIso,
+      });
+      const maskedAdmins = validPhones.map((p) => maskPhoneForLogs(p));
+
+      const job: OutboundSmsJob = {
+        id: jobId,
+        target: 'daily_report',
+        eventType: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+        recipientPhones: validPhones,
+        payload: {
+          event: DEFAULT_PUBLIC_CONFIG.dailyReportWebhookEvent,
+          jobId,
+          reportDate: lub.date,
+          smsText: built.smsText,
+          smsParts: built.smsParts,
+          metrics: built.metrics,
+          timezone: 'Africa/Lubumbashi',
+          generatedAt: nowIso,
+        },
+        status: 'queued',
+        attempts: 0,
+        diagnostics: {
+          maskedPhone: maskedAdmins.join(', '),
+          hasPhone: true,
+          hasSmsText: built.smsText.length > 0,
+          smsTextLength: built.smsText.length,
+          adminPhonesCount: validPhones.length,
+          maskedAdminPhones: maskedAdmins,
+          hasSmsParts: built.smsParts.length > 0,
+          smsPartsCount: built.smsParts.length,
+          totalTasksCount: tasks.length,
+          dispatchedTasksCount: 0,
+          sentTasksCount: 0,
+          failedTasksCount: 0,
+        },
+        reportDate: lub.date,
+        smsPartsCount: built.smsParts.length,
+        totalTasksCount: tasks.length,
+        dispatchedTasksCount: 0,
+        sentTasksCount: 0,
+        failedTasksCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      store.addOutboundJob(job);
+      store.addDailyReportTasks(tasks);
+      store.saveDailyReport(
+        {
+          reportDate: lub.date,
+          jobId,
+          totalOrders: built.metrics.paidOrdersCount,
+          totalBooksSold: built.metrics.totalBooksSold,
+          salesCdf: built.metrics.totalCdfReceived,
+          salesUsd: built.metrics.totalUsdReceived,
+          receivedCdf: built.metrics.totalCdfReceived,
+          receivedUsd: built.metrics.totalUsdReceived,
+          smsText: built.smsText,
+          smsParts: built.smsParts,
+          adminPhones: validPhones,
+          dispatchStatus: 'queued',
+          totalTasksCount: tasks.length,
+          sentTasksCount: 0,
+          failedTasksCount: 0,
+          createdAt: nowIso,
+        },
+        false,
+      );
       store.setLastScheduledDailyReportDate(lub.date);
+
+      const summary = await dispatchDailyReportTasksSequentially({
+        tasks,
+        webhookUrl: cfg.macrodroidWebhookDailyReportUrl,
+        secret: cfg.macrodroidWebhookSecret,
+        store,
+        dispatchFn: dispatchWebhookWithRetry,
+        pauseMs: DAILY_REPORT_SMS_PAUSE_MS,
+        respectBackoff: false,
+        maxAttemptsPerCall: 2,
+      });
+      const agg = summary.aggregatedByJob[jobId];
+      console.info(
+        `[MacroDroid Rapport 18h] ${agg?.status ?? 'queued'} job=${jobId} date=${lub.date} admins=${validPhones.length} tasks=${tasks.length} dispatched=${summary.succeeded} failed=${summary.failed}`,
+      );
+    } finally {
+      schedulerBusy = false;
     }
-    console.info(
-      `[MacroDroid Rapport 18h] ${jobStatus} job=${jobId} date=${lub.date} admins=${cfg.adminPhones.length} parts=${built.smsParts.length} http=${resCall.httpStatus ?? 'ERR'} attempts=${resCall.attempts}`,
-    );
   }, 30_000);
 }
 
