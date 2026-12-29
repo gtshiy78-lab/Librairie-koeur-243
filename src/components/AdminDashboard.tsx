@@ -1,7 +1,6 @@
-import { RefreshCw, Send } from 'lucide-react';
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { LogOut, RefreshCw, Send } from 'lucide-react';
+import { FormEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { BOOKS } from '../data/books';
-import { auth } from '../firebase';
 import {
   AdminIntegrationStatus,
   ConfirmationStatus,
@@ -28,6 +27,9 @@ interface AdminDashboardProps {
   onSaveReport: (report: DailyReportRecord) => Promise<void>;
   onSavePublicConfig: (next: Partial<PublicAppConfig>) => Promise<void>;
   onNotify: (msg: string) => void;
+  onSessionExpired?: () => void;
+  onAdminLogout?: () => void;
+  firestoreAdminBanner?: ReactNode;
 }
 
 type AdminTab = 'overview' | 'orders' | 'catalog' | 'macrodroid' | 'reports' | 'settings';
@@ -45,6 +47,9 @@ export function AdminDashboard({
   onSaveReport,
   onSavePublicConfig,
   onNotify,
+  onSessionExpired,
+  onAdminLogout,
+  firestoreAdminBanner,
 }: AdminDashboardProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [orderFilter, setOrderFilter] = useState<AdminOrderFilter>('pending');
@@ -69,28 +74,31 @@ export function AdminDashboard({
   const fetchIntegrationStatus = useCallback(async () => {
     setLoadingIntegration(true);
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) return;
       const res = await fetch('/api/admin/integration-status', {
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'X-Requested-With': 'LibrairieKoeur' },
       });
+      if (res.status === 401) {
+        onSessionExpired?.();
+        return;
+      }
       if (res.ok) {
         setIntegration((await res.json()) as AdminIntegrationStatus);
       }
     } finally {
       setLoadingIntegration(false);
     }
-  }, []);
+  }, [onSessionExpired]);
 
   const syncOrdersToServer = useCallback(async () => {
     try {
-      const token = await auth.currentUser?.getIdToken();
-      if (!token) return;
-      await fetch('/api/admin/sync-orders', {
+      const res = await fetch('/api/admin/sync-orders', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'LibrairieKoeur',
         },
         body: JSON.stringify({
           orders: orders.map((o) => ({
@@ -128,10 +136,13 @@ export function AdminDashboard({
           })),
         }),
       });
+      if (res.status === 401) {
+        onSessionExpired?.();
+      }
     } catch {
       // Non-blocking mirror sync
     }
-  }, [orders]);
+  }, [orders, onSessionExpired]);
 
   useEffect(() => {
     void fetchIntegrationStatus();
@@ -262,17 +273,21 @@ export function AdminDashboard({
   const handleDispatchDailyReport = async () => {
     const report = buildDailyReport();
     try {
-      const token = await auth.currentUser?.getIdToken();
       const res = await fetch('/api/macrodroid/send-daily-report', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token || ''}`,
+          'X-Requested-With': 'LibrairieKoeur',
         },
         body: JSON.stringify({
           reportDate: report.reportDate,
         }),
       });
+      if (res.status === 401) {
+        onSessionExpired?.();
+        return;
+      }
       const data = (await res.json()) as { status?: string; message?: string; error?: string };
       await onSaveReport({
         ...report,
@@ -295,12 +310,12 @@ export function AdminDashboard({
     newStatus: Exclude<ConfirmationStatus, 'pending' | 'duplicate'>,
     note: string,
   ) => {
-    const token = await auth.currentUser?.getIdToken();
     const res = await fetch('/api/admin/reconcile-confirmation', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token || ''}`,
+        'X-Requested-With': 'LibrairieKoeur',
       },
       body: JSON.stringify({
         confirmationId: cnf.id,
@@ -308,6 +323,10 @@ export function AdminDashboard({
         note,
       }),
     });
+    if (res.status === 401) {
+      onSessionExpired?.();
+      return;
+    }
     if (res.ok) {
       onNotify(`Confirmation ${cnf.transactionRef} classée : ${newStatus}.`);
       void fetchIntegrationStatus();
@@ -346,12 +365,12 @@ export function AdminDashboard({
       transactionRef: cnf.transactionRef,
       amountReceived: cnf.amountReceived,
     });
-    const token = await auth.currentUser?.getIdToken();
-    await fetch('/api/admin/reconcile-confirmation', {
+    const res = await fetch('/api/admin/reconcile-confirmation', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token || ''}`,
+        'X-Requested-With': 'LibrairieKoeur',
       },
       body: JSON.stringify({
         confirmationId: cnf.id,
@@ -360,15 +379,23 @@ export function AdminDashboard({
         note: `Rapprochement validé par l’admin sur la commande ${target.id}.`,
       }),
     });
+    if (res.status === 401) {
+      onSessionExpired?.();
+      return;
+    }
     void fetchIntegrationStatus();
   };
 
   const handleRetryOutbox = async () => {
-    const token = await auth.currentUser?.getIdToken();
     const res = await fetch('/api/admin/retry-outbox', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token || ''}` },
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'LibrairieKoeur' },
     });
+    if (res.status === 401) {
+      onSessionExpired?.();
+      return;
+    }
     const data = (await res.json()) as { retried: number; succeeded: number };
     onNotify(`Nouvelles tentatives : ${data.succeeded}/${data.retried} réussie(s).`);
     void fetchIntegrationStatus();
@@ -408,7 +435,7 @@ export function AdminDashboard({
   ];
 
   return (
-    <section className="mx-auto flex h-[calc(100dvh-6.25rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:h-auto max-w-[1280px] flex-col px-2.5 sm:px-6 lg:px-8 pt-2 pb-2 md:py-10">
+    <section className="mx-auto flex h-dvh md:h-auto w-full max-w-[1280px] flex-col px-2.5 sm:px-6 lg:px-8 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:py-8">
       {/* Compact pinned header + 6-column zero-scroll tab bar */}
       <div className="shrink-0 space-y-2 border-b border-line pb-2 sm:pb-4">
         <div className="flex items-center justify-between gap-2">
@@ -417,17 +444,29 @@ export function AdminDashboard({
               Administration
             </h1>
             <p className="hidden sm:block text-xs text-ink-muted">
-              Espace réservé · Librairie Kœur
+              Espace privé · Librairie Kœur
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void fetchIntegrationStatus()}
-            className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-ink hover:border-ink min-h-[32px] shrink-0"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingIntegration ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Actualiser</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void fetchIntegrationStatus()}
+              className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-ink hover:border-ink min-h-[32px] shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingIntegration ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Actualiser</span>
+            </button>
+            {onAdminLogout && (
+              <button
+                type="button"
+                onClick={onAdminLogout}
+                className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-danger-border bg-danger-soft px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-danger hover:opacity-90 min-h-[32px] shrink-0"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Déconnexion</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-6 sm:flex sm:flex-wrap gap-1 sm:gap-1.5">
@@ -450,7 +489,8 @@ export function AdminDashboard({
       </div>
 
       {/* Bounded tab body */}
-      <div className="flex-1 min-h-0 overflow-y-auto pt-2.5 sm:pt-6">
+      <div className="flex-1 min-h-0 overflow-y-auto pt-2.5 sm:pt-5 space-y-2.5">
+        {firestoreAdminBanner}
         {/* Overview Tab — zero scroll on 320x568 */}
         {tab === 'overview' && (
           <div className="space-y-2.5 sm:space-y-5">

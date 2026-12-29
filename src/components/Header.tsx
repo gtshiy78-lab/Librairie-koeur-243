@@ -2,14 +2,13 @@ import { Menu, ShoppingBag, X } from 'lucide-react';
 import { useState } from 'react';
 import { BrandMark } from './BrandMark';
 
-export type ActivePage = 'store' | 'orders' | 'payment' | 'admin';
+export type ActivePage = 'store' | 'orders' | 'payment';
 
 interface HeaderProps {
   activePage: ActivePage;
   cartCount: number;
   cartPulse?: boolean;
   isAuthenticated: boolean;
-  isAdmin: boolean;
   onNavigate: (page: ActivePage) => void;
   onOpenCart: () => void;
   onOpenAuth: () => void;
@@ -21,7 +20,6 @@ export function Header({
   cartCount,
   cartPulse = false,
   isAuthenticated,
-  isAdmin,
   onNavigate,
   onOpenCart,
   onOpenAuth,
@@ -79,20 +77,6 @@ export function Header({
           >
             Mes commandes
           </button>
-
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => handleNav('admin')}
-              className={`cursor-pointer whitespace-nowrap shrink-0 transition-colors hover:text-navy ${
-                activePage === 'admin'
-                  ? 'text-navy font-semibold underline underline-offset-4 decoration-2 decoration-cobalt'
-                  : 'hover:underline underline-offset-4 decoration-cobalt'
-              }`}
-            >
-              Administration
-            </button>
-          )}
 
           {isAuthenticated ? (
             <button
@@ -180,17 +164,6 @@ export function Header({
             >
               Mes commandes
             </button>
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => handleNav('admin')}
-                className={`py-3 text-left text-sm min-h-[48px] transition-colors ${
-                  activePage === 'admin' ? 'font-semibold text-cobalt' : 'font-medium text-ink'
-                }`}
-              >
-                Administration
-              </button>
-            )}
             <button
               type="button"
               onClick={() => {

@@ -6,17 +6,25 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import {
+  AdminSessionManager,
+  clearAdminSessionCookie,
+  isSameOriginRequest,
+  setAdminSessionCookie,
+  type AdminSessionManagerOptions,
+} from './server/adminSession';
+import {
   AuthenticatedRequest,
-  requireAdminAuth,
+  createRequireAdminAuth,
+  hasValidAdminSession,
   requireFirebaseAuth,
   requireMacrodroidSecret,
 } from './server/auth';
 import { getCanonicalBook } from './server/catalog';
 import {
-  ADMIN_ALLOWLIST_EMAILS,
   DEFAULT_PUBLIC_CONFIG,
   getServerConfig,
   isSafeWebhookUrl,
+  verifyAdminPin,
 } from './server/config';
 import {
   buildDailyReport,
@@ -293,15 +301,30 @@ function getClientIpKey(req: Request): string {
   return String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
 }
 
-export function createApp(store = new KoeurDurableStore()) {
+export function createApp(
+  store = new KoeurDurableStore(),
+  options?: { adminSession?: AdminSessionManagerOptions },
+) {
   const app = express();
+  const adminSessions = new AdminSessionManager(options?.adminSession);
+  const requireAdminAuth = createRequireAdminAuth(adminSessions);
+
   app.disable('x-powered-by');
   app.set('trust proxy', true);
-  app.use((_req: Request, res: Response, next) => {
+  app.use((req: Request, res: Response, next) => {
     // Do NOT set X-Frame-Options because the preview runs inside an iframe.
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (
+      req.path === '/administration' ||
+      req.path.startsWith('/administration/') ||
+      req.path.startsWith('/api/admin/') ||
+      req.path === '/api/macrodroid/send-daily-report'
+    ) {
+      res.setHeader('Cache-Control', 'no-store, private');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
     next();
   });
   app.use(express.json({ limit: '512kb' }));
@@ -348,6 +371,150 @@ export function createApp(store = new KoeurDurableStore()) {
       publicBaseUrl: cfg.publicBaseUrl || null,
       confirmEndpointPath: cfg.confirmEndpointPath,
     });
+  });
+
+  // --- Dedicated Admin PIN Authentication Routes ---
+  app.get('/api/admin/auth/session', (req: Request, res: Response) => {
+    const cfg = getServerConfig();
+    if (!cfg.adminPinConfigured) {
+      res.json({
+        configured: false,
+        authenticated: false,
+      });
+      return;
+    }
+    const session = adminSessions.getSessionFromRequest(req);
+    if (!session) {
+      res.json({
+        configured: true,
+        authenticated: false,
+      });
+      return;
+    }
+    res.json({
+      configured: true,
+      authenticated: true,
+      expiresAtMs: session.expiresAtMs,
+    });
+  });
+
+  app.post('/api/admin/auth/login', async (req: Request, res: Response) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Origine de requête non autorisée.' });
+      return;
+    }
+    const cfg = getServerConfig();
+    if (!cfg.adminPinConfigured) {
+      res.status(503).json({
+        error:
+          'ADMIN_PIN non configuré côté serveur (4 chiffres requis). L’accès administratif est désactivé.',
+      });
+      return;
+    }
+    const ipKey = getClientIpKey(req);
+    const rate = adminSessions.checkRateLimit(ipKey);
+    if (rate.limited) {
+      res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+      res.status(429).json({
+        error: 'Trop de tentatives. Réessayez plus tard.',
+        retryAfterSeconds: rate.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    if (!verifyAdminPin(rawPin)) {
+      adminSessions.recordFailure(ipKey);
+      store.appendAuditLog({
+        id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+        at: new Date().toISOString(),
+        actor: 'admin_login',
+        action: 'admin_pin_login_failed',
+        note: `Tentative de connexion PIN refusée (ip=${ipKey}).`,
+      });
+      const delayMs = adminSessions.getFailedAttemptDelayMs();
+      if (delayMs > 0) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+      res.status(401).json({ error: 'Code PIN incorrect.' });
+      return;
+    }
+
+    adminSessions.clearIpFailures(ipKey);
+    const { token, session } = adminSessions.createSession(ipKey);
+    setAdminSessionCookie(req, res, token, adminSessions.getTtlMs());
+    store.appendAuditLog({
+      id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+      at: new Date().toISOString(),
+      actor: 'admin_session',
+      action: 'admin_pin_login_success',
+      note: 'Session administrative ouverte par code PIN.',
+    });
+    res.json({
+      authenticated: true,
+      expiresAtMs: session.expiresAtMs,
+    });
+  });
+
+  app.post('/api/admin/auth/logout', (req: Request, res: Response) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Origine de requête non autorisée.' });
+      return;
+    }
+    const revoked = adminSessions.revokeSessionFromRequest(req);
+    clearAdminSessionCookie(req, res);
+    if (revoked) {
+      store.appendAuditLog({
+        id: `aud_${crypto.randomBytes(5).toString('hex')}`,
+        at: new Date().toISOString(),
+        actor: 'admin_session',
+        action: 'admin_pin_logout',
+        note: 'Session administrative fermée manuellement.',
+      });
+    }
+    res.json({ ok: true, authenticated: false });
+  });
+
+  /**
+   * Admin server-side overview snapshot (protected by PIN session).
+   * Exposes server-mirrored orders and daily reports without requiring Firebase admin token.
+   */
+  app.get('/api/admin/overview', requireAdminAuth, (_req: AuthenticatedRequest, res: Response) => {
+    store.expireOverdueMirroredOrders();
+    const orders = store.getMirroredOrders().map((o) => ({
+      id: o.id,
+      userId: o.userId,
+      userEmail: o.userEmail,
+      userName: o.userName,
+      currency: o.currency,
+      subtotal: o.subtotal,
+      creditApplied: o.creditApplied,
+      amountDue: o.amountDue,
+      payerPhone: o.payerPhone,
+      ...(o.payerName ? { payerName: o.payerName } : {}),
+      status: o.status,
+      expiresAtMs: o.expiresAtMs,
+      items: o.items,
+      surplusAmount: o.surplusAmount ?? 0,
+      surplusChoice: o.surplusChoice ?? 'none',
+      refundStatus: o.refundStatus ?? 'none',
+      netRefundAmount: o.netRefundAmount ?? 0,
+      codeValidated: Boolean(o.codeValidated),
+      createdAtIso: o.createdAtIso,
+    }));
+    const dailyReports = store.getDailyReports(30).map((r) => ({
+      reportDate: r.reportDate,
+      totalOrders: r.totalOrders,
+      totalBooksSold: r.totalBooksSold,
+      salesUsd: r.salesUsd,
+      salesCdf: r.salesCdf,
+      receivedUsd: r.receivedUsd,
+      receivedCdf: r.receivedCdf,
+      summaryText: r.smsText,
+      dispatchStatus: r.dispatchStatus,
+      createdAt: r.createdAt,
+    }));
+    res.json({ orders, dailyReports });
   });
 
   /**
@@ -1527,10 +1694,7 @@ export function createApp(store = new KoeurDurableStore()) {
         return;
       }
 
-      const isAdminCaller = Boolean(
-        req.authUser.emailVerified &&
-          ADMIN_ALLOWLIST_EMAILS.includes(req.authUser.email.toLowerCase()),
-      );
+      const isAdminCaller = hasValidAdminSession(req, adminSessions);
 
       if (!isAdminCaller) {
         const order = store.getMirroredOrders().find((o) => o.id === parsed.data.orderId);

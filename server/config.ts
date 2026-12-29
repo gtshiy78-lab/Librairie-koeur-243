@@ -20,6 +20,38 @@ function readFirebaseProjectId(): string {
 }
 
 const EPHEMERAL_DOWNLOAD_SECRET = crypto.randomBytes(32).toString('hex');
+const EPHEMERAL_PIN_HMAC_KEY = crypto.randomBytes(32);
+const ADMIN_PIN_FORMAT_RE = /^\d{4}$/;
+
+export function isValidAdminPinFormat(value: string): boolean {
+  return ADMIN_PIN_FORMAT_RE.test(value);
+}
+
+/**
+ * Verifies a 4-digit candidate PIN against process.env.ADMIN_PIN using a constant-time HMAC comparison.
+ * Never logs or returns the configured PIN and has NO default fallback value.
+ */
+export function isAdminPinConfigured(): boolean {
+  const configured = (process.env.ADMIN_PIN || '').trim();
+  return isValidAdminPinFormat(configured);
+}
+
+export function verifyAdminPin(candidate: string): boolean {
+  const configured = (process.env.ADMIN_PIN || '').trim();
+  if (!isValidAdminPinFormat(configured)) return false;
+  if (!isValidAdminPinFormat(candidate)) return false;
+
+  const expectedDigest = crypto
+    .createHmac('sha256', EPHEMERAL_PIN_HMAC_KEY)
+    .update(configured, 'utf8')
+    .digest();
+  const candidateDigest = crypto
+    .createHmac('sha256', EPHEMERAL_PIN_HMAC_KEY)
+    .update(candidate, 'utf8')
+    .digest();
+
+  return crypto.timingSafeEqual(expectedDigest, candidateDigest);
+}
 
 export const ADMIN_ALLOWLIST_EMAILS = ['golusnmbuyitshiyombo@gmail.com'];
 
@@ -104,6 +136,7 @@ export function getServerConfig() {
     macrodroidWebhookSecret: (process.env.MACRODROID_WEBHOOK_SECRET || '').trim(),
     firebaseProjectId: readFirebaseProjectId(),
     adminPhones,
+    adminPinConfigured: isAdminPinConfigured(),
     downloadTokenSecretConfigured: Boolean(envDownloadSecret),
     // Uses process.env.DOWNLOAD_TOKEN_SECRET for restart-stable tickets.
     // Falls back to an ephemeral random secret in memory only when unset (never a hardcoded fake secret).

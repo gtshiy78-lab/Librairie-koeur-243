@@ -2,7 +2,12 @@ import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { ADMIN_ALLOWLIST_EMAILS, getServerConfig } from './config';
+import { getServerConfig } from './config';
+
+import {
+  AdminSessionManager,
+  isSameOriginRequest,
+} from './adminSession';
 
 export interface AuthUser {
   uid: string;
@@ -13,6 +18,7 @@ export interface AuthUser {
 
 export interface AuthenticatedRequest extends Request {
   authUser?: AuthUser;
+  adminSessionActive?: boolean;
 }
 
 function ensureAdminApp() {
@@ -60,23 +66,40 @@ export async function requireFirebaseAuth(
   }
 }
 
-export async function requireAdminAuth(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction,
-) {
-  await requireFirebaseAuth(req, res, () => {
-    const user = req.authUser;
-    if (
-      !user ||
-      !user.emailVerified ||
-      !ADMIN_ALLOWLIST_EMAILS.includes(user.email.toLowerCase())
-    ) {
-      res.status(403).json({ error: 'Accès réservé à l’administration autorisée.' });
+export function createRequireAdminAuth(sessionManager: AdminSessionManager) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    const cfg = getServerConfig();
+    if (!cfg.adminPinConfigured) {
+      res.status(503).json({
+        error:
+          'ADMIN_PIN non configuré côté serveur (4 chiffres requis). L’accès administratif est désactivé.',
+      });
       return;
     }
+    const isMutating = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
+    if (isMutating && !isSameOriginRequest(req)) {
+      res.status(403).json({ error: 'Origine de requête non autorisée.' });
+      return;
+    }
+    const session = sessionManager.getSessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({
+        error: 'Session administrative requise ou expirée. Veuillez saisir votre code PIN.',
+      });
+      return;
+    }
+    req.adminSessionActive = true;
     next();
-  });
+  };
+}
+
+export function hasValidAdminSession(
+  req: Request,
+  sessionManager: AdminSessionManager,
+): boolean {
+  const cfg = getServerConfig();
+  if (!cfg.adminPinConfigured) return false;
+  return Boolean(sessionManager.getSessionFromRequest(req));
 }
 
 export function requireMacrodroidSecret(req: Request, res: Response, next: NextFunction) {

@@ -144,10 +144,13 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
   let server: http.Server;
   let port: number;
   let prevSecret: string | undefined;
+  let prevAdminPin: string | undefined;
 
   before(async () => {
     prevSecret = process.env.MACRODROID_WEBHOOK_SECRET;
+    prevAdminPin = process.env.ADMIN_PIN;
     process.env.MACRODROID_WEBHOOK_SECRET = TEST_SECRET;
+    process.env.ADMIN_PIN = '8426';
 
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'koeur-test-'));
     storePath = path.join(tmpDir, 'koeur_store.json');
@@ -168,6 +171,11 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
       delete process.env.MACRODROID_WEBHOOK_SECRET;
     } else {
       process.env.MACRODROID_WEBHOOK_SECRET = prevSecret;
+    }
+    if (prevAdminPin === undefined) {
+      delete process.env.ADMIN_PIN;
+    } else {
+      process.env.ADMIN_PIN = prevAdminPin;
     }
     await new Promise<void>((resolve) => server.close(() => resolve()));
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1872,5 +1880,333 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
     assert.ok(screenSrc.includes('Copier le numéro'));
     assert.ok(screenSrc.includes('formatRemainingTime'));
     assert.ok(!screenSrc.includes('dispatch-client-sms'));
+  });
+
+  it('44. ADMIN_PIN absent ou invalide : acces admin refuse (503) sans contournement', async () => {
+    const prevPin = process.env.ADMIN_PIN;
+    delete process.env.ADMIN_PIN;
+    const pinStore = new KoeurDurableStore(path.join(tmpDir, 'pin_unconfigured_store.json'));
+    const pinApp = createApp(pinStore, { adminSession: { failedAttemptDelayMs: 0 } });
+    let pinServer!: http.Server;
+    let pinPort = 0;
+    await new Promise<void>((resolve) => {
+      pinServer = pinApp.listen(0, '127.0.0.1', () => {
+        const addr = pinServer.address();
+        pinPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    try {
+      const sessRes = await new Promise<{ status: number; body: Record<string, unknown> }>(
+        (resolve, reject) => {
+          http
+            .get(`http://127.0.0.1:${pinPort}/api/admin/auth/session`, (res) => {
+              let raw = '';
+              res.on('data', (d) => (raw += d));
+              res.on('end', () =>
+                resolve({ status: res.statusCode || 0, body: JSON.parse(raw || '{}') }),
+              );
+            })
+            .on('error', reject);
+        },
+      );
+      assert.equal(sessRes.status, 200);
+      assert.equal(sessRes.body.configured, false);
+      assert.equal(sessRes.body.authenticated, false);
+
+      const loginUnconf = await postJson(pinPort, '/api/admin/auth/login', { pin: '1234' });
+      assert.equal(loginUnconf.status, 503);
+      assert.ok(String(loginUnconf.data.error || '').includes('ADMIN_PIN'));
+
+      // Invalid format (3 digits) also keeps access blocked
+      process.env.ADMIN_PIN = '123';
+      const loginInvalidCfg = await postJson(pinPort, '/api/admin/auth/login', { pin: '123' });
+      assert.equal(loginInvalidCfg.status, 503);
+
+      // Admin API route returns 503 when ADMIN_PIN is unset
+      const statusCode = await getStatus(pinPort, '/api/admin/integration-status');
+      assert.equal(statusCode, 503);
+    } finally {
+      if (prevPin === undefined) delete process.env.ADMIN_PIN;
+      else process.env.ADMIN_PIN = prevPin;
+      await new Promise<void>((resolve) => pinServer.close(() => resolve()));
+    }
+  });
+
+  it('45. Authentification PIN valide, cookie HttpOnly, protection API, CSRF et absence de fuite du PIN', async () => {
+    const prevPin = process.env.ADMIN_PIN;
+    const TEST_PIN = '7392';
+    process.env.ADMIN_PIN = TEST_PIN;
+    const secStore = new KoeurDurableStore(path.join(tmpDir, 'pin_auth_store.json'));
+    const secApp = createApp(secStore, { adminSession: { failedAttemptDelayMs: 0 } });
+    let secServer!: http.Server;
+    let secPort = 0;
+    await new Promise<void>((resolve) => {
+      secServer = secApp.listen(0, '127.0.0.1', () => {
+        const addr = secServer.address();
+        secPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    const rawReq = (
+      method: string,
+      urlPath: string,
+      opts: { body?: unknown; headers?: Record<string, string> } = {},
+    ) =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders; raw: string }>(
+        (resolve, reject) => {
+          const payload = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+          const req = http.request(
+            {
+              hostname: '127.0.0.1',
+              port: secPort,
+              path: urlPath,
+              method,
+              headers: {
+                ...(payload
+                  ? {
+                      'Content-Type': 'application/json',
+                      'Content-Length': String(Buffer.byteLength(payload)),
+                    }
+                  : {}),
+                ...(opts.headers || {}),
+              },
+            },
+            (res) => {
+              let raw = '';
+              res.on('data', (d) => (raw += d));
+              res.on('end', () =>
+                resolve({ status: res.statusCode || 0, headers: res.headers, raw }),
+              );
+            },
+          );
+          req.on('error', reject);
+          if (payload) req.write(payload);
+          req.end();
+        },
+      );
+
+    try {
+      // Unauthenticated direct access to ALL admin API routes MUST be refused (401)
+      assert.equal((await rawReq('GET', '/api/admin/integration-status')).status, 401);
+      assert.equal((await rawReq('GET', '/api/admin/overview')).status, 401);
+      assert.equal((await rawReq('POST', '/api/admin/sync-orders', { body: { orders: [] } })).status, 401);
+      assert.equal((await rawReq('POST', '/api/admin/reconcile-confirmation', { body: {} })).status, 401);
+      assert.equal((await rawReq('POST', '/api/admin/ack-confirmation', { body: {} })).status, 401);
+      assert.equal((await rawReq('POST', '/api/admin/retry-outbox', { body: {} })).status, 401);
+      assert.equal((await rawReq('POST', '/api/macrodroid/send-daily-report', { body: {} })).status, 401);
+
+      // Even with a Firebase Bearer header alone (without PIN cookie), admin routes return 401
+      const bearerOnly = await rawReq('GET', '/api/admin/integration-status', {
+        headers: { Authorization: 'Bearer fake-client-firebase-jwt' },
+      });
+      assert.equal(bearerOnly.status, 401);
+
+      // Wrong PIN and partially matching PIN return the EXACT same generic error (no digit leak)
+      const wrong1 = await rawReq('POST', '/api/admin/auth/login', { body: { pin: '0000' } });
+      const wrong2 = await rawReq('POST', '/api/admin/auth/login', { body: { pin: '7391' } });
+      assert.equal(wrong1.status, 401);
+      assert.equal(wrong2.status, 401);
+      assert.equal(wrong1.raw, wrong2.raw);
+      assert.ok(!wrong2.raw.includes(TEST_PIN));
+
+      // Correct PIN issues HttpOnly session cookie
+      const okLogin = await rawReq('POST', '/api/admin/auth/login', { body: { pin: TEST_PIN } });
+      assert.equal(okLogin.status, 200);
+      assert.ok(!okLogin.raw.includes(TEST_PIN));
+      const setCookie = Array.isArray(okLogin.headers['set-cookie'])
+        ? okLogin.headers['set-cookie'][0]
+        : okLogin.headers['set-cookie'];
+      assert.ok(setCookie && setCookie.includes('koeur_admin_session='));
+      assert.ok(setCookie.includes('HttpOnly'));
+      assert.ok(setCookie.includes('SameSite='));
+      const cookiePair = setCookie.split(';')[0];
+
+      // Headers on admin endpoints include no-store and noindex
+      const statusAuth = await rawReq('GET', '/api/admin/integration-status', {
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(statusAuth.status, 200);
+      assert.ok(!statusAuth.raw.includes(TEST_PIN));
+      assert.match(String(statusAuth.headers['cache-control'] || ''), /no-store/);
+      assert.match(String(statusAuth.headers['x-robots-tag'] || ''), /noindex/);
+
+      const overviewAuth = await rawReq('GET', '/api/admin/overview', {
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(overviewAuth.status, 200);
+
+      // Cross-origin CSRF POST with valid cookie MUST be rejected (403)
+      const csrf = await rawReq('POST', '/api/admin/sync-orders', {
+        body: { orders: [] },
+        headers: {
+          Cookie: cookiePair,
+          Origin: 'https://evil-attacker.example',
+        },
+      });
+      assert.equal(csrf.status, 403);
+
+      // Same-origin POST with valid cookie succeeds
+      const sameOrigin = await rawReq('POST', '/api/admin/sync-orders', {
+        body: { orders: [] },
+        headers: {
+          Cookie: cookiePair,
+          Origin: `http://127.0.0.1:${secPort}`,
+        },
+      });
+      assert.equal(sameOrigin.status, 200);
+
+      // Audit logs NEVER contain the raw PIN
+      const auditRaw = JSON.stringify(secStore.getAuditLogs(100));
+      assert.ok(!auditRaw.includes(TEST_PIN));
+
+      // Public config never exposes admin PIN or private admin data
+      const pubCfg = await rawReq('GET', '/api/public/config');
+      assert.equal(pubCfg.status, 200);
+      assert.ok(!pubCfg.raw.includes(TEST_PIN));
+      assert.ok(!pubCfg.raw.includes('inboundConfirmations'));
+      assert.ok(!pubCfg.raw.includes('auditLogs'));
+
+      // Logout revokes session server-side immediately
+      const logoutRes = await rawReq('POST', '/api/admin/auth/logout', {
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(logoutRes.status, 200);
+      const afterLogout = await rawReq('GET', '/api/admin/integration-status', {
+        headers: { Cookie: cookiePair },
+      });
+      assert.equal(afterLogout.status, 401);
+    } finally {
+      if (prevPin === undefined) delete process.env.ADMIN_PIN;
+      else process.env.ADMIN_PIN = prevPin;
+      await new Promise<void>((resolve) => secServer.close(() => resolve()));
+    }
+  });
+
+  it('46. Expiration de session admin et limitation anti-brute-force (429)', async () => {
+    const prevPin = process.env.ADMIN_PIN;
+    process.env.ADMIN_PIN = '4826';
+    const rlStore = new KoeurDurableStore(path.join(tmpDir, 'pin_rl_store.json'));
+    const rlApp = createApp(rlStore, {
+      adminSession: { ttlMs: 80, failedAttemptDelayMs: 0 },
+    });
+    let rlServer!: http.Server;
+    let rlPort = 0;
+    await new Promise<void>((resolve) => {
+      rlServer = rlApp.listen(0, '127.0.0.1', () => {
+        const addr = rlServer.address();
+        rlPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    const rawReq = (
+      method: string,
+      urlPath: string,
+      opts: { body?: unknown; headers?: Record<string, string> } = {},
+    ) =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders }>(
+        (resolve, reject) => {
+          const payload = opts.body !== undefined ? JSON.stringify(opts.body) : undefined;
+          const req = http.request(
+            {
+              hostname: '127.0.0.1',
+              port: rlPort,
+              path: urlPath,
+              method,
+              headers: {
+                ...(payload
+                  ? {
+                      'Content-Type': 'application/json',
+                      'Content-Length': String(Buffer.byteLength(payload)),
+                    }
+                  : {}),
+                ...(opts.headers || {}),
+              },
+            },
+            (res) => {
+              res.resume();
+              res.on('end', () => resolve({ status: res.statusCode || 0, headers: res.headers }));
+            },
+          );
+          req.on('error', reject);
+          if (payload) req.write(payload);
+          req.end();
+        },
+      );
+
+    try {
+      // Login, verify active, wait for TTL expiration, verify 401
+      const login = await rawReq('POST', '/api/admin/auth/login', { body: { pin: '4826' } });
+      assert.equal(login.status, 200);
+      const setCookie = Array.isArray(login.headers['set-cookie'])
+        ? login.headers['set-cookie'][0]
+        : login.headers['set-cookie'];
+      const cookiePair = setCookie!.split(';')[0];
+
+      assert.equal(
+        (await rawReq('GET', '/api/admin/overview', { headers: { Cookie: cookiePair } })).status,
+        200,
+      );
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        (await rawReq('GET', '/api/admin/overview', { headers: { Cookie: cookiePair } })).status,
+        401,
+      );
+
+      // 5 failed attempts allowed, 6th blocked with 429 + Retry-After
+      for (let i = 0; i < 5; i++) {
+        const res = await rawReq('POST', '/api/admin/auth/login', { body: { pin: '1111' } });
+        assert.equal(res.status, 401);
+      }
+      const blocked = await rawReq('POST', '/api/admin/auth/login', { body: { pin: '4826' } });
+      assert.equal(blocked.status, 429);
+      assert.ok(blocked.headers['retry-after']);
+    } finally {
+      if (prevPin === undefined) delete process.env.ADMIN_PIN;
+      else process.env.ADMIN_PIN = prevPin;
+      await new Promise<void>((resolve) => rlServer.close(() => resolve()));
+    }
+  });
+
+  it('47. Isolation UI publique vs /administration et absence de PIN stocke cote navigateur', () => {
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf-8');
+    const headerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/Header.tsx'),
+      'utf-8',
+    );
+    const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf-8');
+    const pinLoginSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/AdminPinLogin.tsx'),
+      'utf-8',
+    );
+    const portalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/AdminPortal.tsx'),
+      'utf-8',
+    );
+    const configSrc = fs.readFileSync(path.resolve(process.cwd(), 'server/config.ts'), 'utf-8');
+
+    // Public client UI has ZERO admin references
+    assert.ok(!appSrc.includes('AdminDashboard'));
+    assert.ok(!appSrc.includes('ADMIN_EMAIL'));
+    assert.ok(!appSrc.includes('isAdmin'));
+    assert.ok(!appSrc.includes('/administration'));
+    assert.ok(!headerSrc.includes('Administration'));
+    assert.ok(!headerSrc.includes('isAdmin'));
+    assert.ok(!headerSrc.includes('/administration'));
+
+    // Dedicated lazy-loaded route for /administration
+    assert.ok(mainSrc.includes("'/administration'"));
+    assert.ok(mainSrc.includes('lazy(() => import'));
+
+    // Never store PIN in localStorage/sessionStorage and no default PIN in server/config.ts
+    assert.ok(!pinLoginSrc.includes('localStorage'));
+    assert.ok(!pinLoginSrc.includes('sessionStorage'));
+    assert.ok(!portalSrc.includes('localStorage'));
+    assert.ok(!portalSrc.includes('sessionStorage'));
+    assert.ok(configSrc.includes('process.env.ADMIN_PIN'));
+    assert.ok(!/ADMIN_PIN\s*\|\|\s*['"]\d{4}['"]/.test(configSrc));
   });
 });

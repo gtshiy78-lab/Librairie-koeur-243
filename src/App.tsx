@@ -25,14 +25,12 @@ import {
   LayoutGrid,
   Plus,
   Search,
-  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Sun,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
 import { BookCover } from './components/BookCover';
 import { BookDetailModal } from './components/BookDetailModal';
@@ -45,7 +43,6 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import heroLibrairieImg from './assets/images/hero_librairie_koeur_1798141870156.jpg';
 import { BOOKS, CATEGORIES } from './data/books';
 import {
-  ADMIN_EMAIL,
   auth,
   db,
   handleFirestoreError,
@@ -55,7 +52,6 @@ import {
   Book,
   BookCategory,
   CartItem,
-  DailyReportRecord,
   OrderRecord,
   PaymentCurrency,
   PublicAppConfig,
@@ -66,7 +62,6 @@ import {
   convertCdfToUsd,
   formatMoney,
   normalizeName,
-  sanitizeDocId,
 } from './utils/crypto';
 
 type ActiveFilter = 'Tout' | BookCategory | 'Favoris';
@@ -135,7 +130,6 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [fbUser, setFbUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
 
   const [config, setConfig] = useState<PublicAppConfig>(FALLBACK_PUBLIC_CONFIG);
   const [activePage, setActivePage] = useState<ActivePage>('store');
@@ -165,9 +159,6 @@ export default function App() {
   });
 
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
-  const [adminOrders, setAdminOrders] = useState<OrderRecord[]>([]);
-  const [adminUsers, setAdminUsers] = useState<UserProfile[]>([]);
-  const [dailyReports, setDailyReports] = useState<DailyReportRecord[]>([]);
 
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>('Tout');
   const [searchQuery, setSearchQuery] = useState('');
@@ -256,10 +247,6 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFbUser(user);
       if (user) {
-        const emailLower = (user.email || '').toLowerCase();
-        const adminCheck = Boolean(user.emailVerified && emailLower === ADMIN_EMAIL);
-        setIsAdmin(adminCheck);
-
         // Ensure private user profile document exists
         const profileRef = doc(db, 'users', user.uid);
         try {
@@ -288,16 +275,12 @@ export default function App() {
         }
       } else {
         setUserProfile(null);
-        setIsAdmin(false);
         setMyOrders([]);
-        setAdminOrders([]);
-        setAdminUsers([]);
-        setDailyReports([]);
         setActivePaymentOrderId(null);
         setActivePaymentOrderFallback(null);
         setServerOrderStatuses({});
         setActivePage((prev) =>
-          prev === 'orders' || prev === 'payment' || prev === 'admin' ? 'store' : prev,
+          prev === 'orders' || prev === 'payment' ? 'store' : prev,
         );
       }
       setAuthReady(true);
@@ -443,39 +426,6 @@ export default function App() {
     }
     return null;
   }, [activePaymentOrderId, activePaymentOrderFallback, effectiveMyOrders, serverOrderStatuses]);
-
-  // Admin-only listeners
-  useEffect(() => {
-    if (!authReady || !fbUser || !isAdmin) return;
-    const unsubOrders = onSnapshot(
-      query(collection(db, 'orders'), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as OrderRecord);
-        list.sort((a, b) => (b.expiresAtMs || 0) - (a.expiresAtMs || 0));
-        setAdminOrders(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders'),
-    );
-    const unsubUsers = onSnapshot(
-      query(collection(db, 'users'), limit(100)),
-      (snap) => setAdminUsers(snap.docs.map((d) => d.data() as UserProfile)),
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users'),
-    );
-    const unsubReports = onSnapshot(
-      query(collection(db, 'daily_reports'), limit(30)),
-      (snap) => {
-        const list = snap.docs.map((d) => d.data() as DailyReportRecord);
-        list.sort((a, b) => b.reportDate.localeCompare(a.reportDate));
-        setDailyReports(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'daily_reports'),
-    );
-    return () => {
-      unsubOrders();
-      unsubUsers();
-      unsubReports();
-    };
-  }, [authReady, fbUser, isAdmin]);
 
   const cartCount = useMemo(() => cart.length, [cart]);
 
@@ -692,192 +642,6 @@ export default function App() {
     }
   };
 
-  // --- Admin actions ---
-  const handleAdminConfirmPayment = async (params: {
-    order: OrderRecord;
-    transactionRef: string;
-    amountReceived: number;
-    transferFee?: number;
-  }) => {
-    const cleanRef = sanitizeDocId(params.transactionRef);
-    const txRef = doc(db, 'transactions', cleanRef);
-    try {
-      const existingTx = await getDoc(txRef);
-      if (existingTx.exists()) {
-        showToast('Cette référence de transaction a déjà été utilisée.');
-        return;
-      }
-
-      const surplus = Math.max(0, params.amountReceived - params.order.amountDue);
-      const fee = Math.max(0, params.transferFee || 0);
-      const netRefund = Math.max(0, surplus - fee);
-
-      await setDoc(txRef, {
-        transactionRef: cleanRef,
-        currency: params.order.currency,
-        amountReceived: params.amountReceived,
-        payerName: params.order.payerName || '',
-        payerPhone: params.order.payerPhone,
-        rawSms: `Confirmation admin ${cleanRef}`,
-        matchedOrderId: params.order.id,
-        status: 'matched',
-        receivedAt: new Date().toISOString(),
-        createdAt: serverTimestamp(),
-      });
-
-      // Deduct applied credit from client profile if applicable
-      if (params.order.creditApplied > 0) {
-        const userSnap = await getDoc(doc(db, 'users', params.order.userId));
-        if (userSnap.exists()) {
-          const u = userSnap.data() as UserProfile;
-          await updateDoc(doc(db, 'users', params.order.userId), {
-            creditUsd:
-              params.order.currency === 'USD'
-                ? Math.max(0, (u.creditUsd || 0) - params.order.creditApplied)
-                : u.creditUsd || 0,
-            creditCdf:
-              params.order.currency === 'CDF'
-                ? Math.max(0, (u.creditCdf || 0) - params.order.creditApplied)
-                : u.creditCdf || 0,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
-
-      // Confirm directly and unlock download in the client space (NO SMS code sent)
-      await updateDoc(doc(db, 'orders', params.order.id), {
-        status: 'confirmed',
-        codeValidated: true,
-        transactionRef: cleanRef,
-        amountReceived: params.amountReceived,
-        surplusAmount: surplus,
-        transferFee: fee,
-        netRefundAmount: netRefund,
-        updatedAt: serverTimestamp(),
-      });
-
-      // Immediately sync the confirmed order to the server mirror so PDF downloads work at once.
-      try {
-        const token = await auth.currentUser?.getIdToken();
-        if (token) {
-          const updatedList = adminOrders.map((o) =>
-            o.id === params.order.id
-              ? {
-                  ...o,
-                  status: 'confirmed' as const,
-                  codeValidated: true,
-                  surplusAmount: surplus,
-                  netRefundAmount: netRefund,
-                }
-              : o,
-          );
-          if (!updatedList.some((o) => o.id === params.order.id)) {
-            updatedList.push({
-              ...params.order,
-              status: 'confirmed',
-              codeValidated: true,
-              surplusAmount: surplus,
-              netRefundAmount: netRefund,
-            });
-          }
-          await fetch('/api/admin/sync-orders', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              orders: updatedList.map((o) => ({
-                id: o.id,
-                userId: o.userId,
-                userEmail: o.userEmail,
-                userName: normalizeName(o.userName),
-                currency: o.currency,
-                subtotal: o.subtotal,
-                creditApplied: o.creditApplied,
-                amountDue: o.amountDue,
-                payerPhone: o.payerPhone,
-                ...(o.payerName ? { payerName: normalizeName(o.payerName) } : {}),
-                status: o.status,
-                expiresAtMs: o.expiresAtMs,
-                items: o.items.map((i) => ({
-                  bookId: i.bookId,
-                  title: i.title,
-                  unitPrice: i.unitPrice,
-                })),
-                surplusAmount: o.surplusAmount,
-                surplusChoice: o.surplusChoice,
-                refundStatus: o.refundStatus,
-                netRefundAmount: o.netRefundAmount,
-                codeValidated: Boolean(o.codeValidated),
-                ...(o.validationCodeHash ? { validationCodeHash: o.validationCodeHash } : {}),
-                ...(typeof o.createdAt === 'object' &&
-                o.createdAt !== null &&
-                'toDate' in o.createdAt &&
-                typeof (o.createdAt as { toDate: () => Date }).toDate === 'function'
-                  ? { createdAtIso: (o.createdAt as { toDate: () => Date }).toDate().toISOString() }
-                  : typeof o.createdAt === 'string'
-                    ? { createdAtIso: o.createdAt }
-                    : {}),
-              })),
-            }),
-          });
-        }
-      } catch {
-        // Non-blocking sync; AdminDashboard listener also syncs.
-      }
-
-      showToast(`Commande ${params.order.id} confirmée — livre débloqué dans l’espace client.`);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${params.order.id}`);
-    }
-  };
-
-  const handleMarkRefundCompleted = async (order: OrderRecord, transferFee: number) => {
-    try {
-      const net = Math.max(0, order.surplusAmount - transferFee);
-      await updateDoc(doc(db, 'orders', order.id), {
-        transferFee,
-        netRefundAmount: net,
-        refundStatus: 'completed',
-        refundedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      showToast(`Remboursement clôturé pour ${order.id}`);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
-    }
-  };
-
-  const handleSaveDailyReport = async (report: DailyReportRecord) => {
-    try {
-      await setDoc(doc(db, 'daily_reports', report.reportDate), {
-        ...report,
-        createdAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `daily_reports/${report.reportDate}`);
-    }
-  };
-
-  const handleSavePublicConfig = async (next: Partial<PublicAppConfig>) => {
-    const merged: PublicAppConfig = { ...config, ...next };
-    try {
-      await setDoc(doc(db, 'settings', 'public'), {
-        beneficiaryName: merged.beneficiaryName,
-        beneficiaryPhone: merged.beneficiaryPhone,
-        usdToCdfRate: merged.usdToCdfRate,
-        supportedPrefixes: merged.supportedPrefixes,
-        trustedSmsSenders: merged.trustedSmsSenders,
-        updatedAt: serverTimestamp(),
-      });
-      setConfig(merged);
-      showToast('Configuration enregistrée.');
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'settings/public');
-    }
-  };
-
   const handleSignOut = async () => {
     await signOut(auth);
     setActivePage('store');
@@ -1030,14 +794,12 @@ export default function App() {
         cartCount={cartCount}
         cartPulse={cartPulse}
         isAuthenticated={Boolean(fbUser)}
-        isAdmin={isAdmin}
         onNavigate={(page) => {
           if (page === 'orders' && !fbUser) {
             setAuthReason('Connectez-vous avec Google pour consulter vos commandes.');
             setAuthOpen(true);
             return;
           }
-          if (page === 'admin' && !isAdmin) return;
           setActivePage(page);
         }}
         onOpenCart={() => setCartOpen(true)}
@@ -1080,20 +842,6 @@ export default function App() {
               setActivePage('payment');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            onNotify={showToast}
-          />
-        )}
-
-        {activePage === 'admin' && isAdmin && (
-          <AdminDashboard
-            orders={adminOrders}
-            users={adminUsers}
-            reports={dailyReports}
-            config={config}
-            onConfirmPayment={handleAdminConfirmPayment}
-            onMarkRefundCompleted={handleMarkRefundCompleted}
-            onSaveReport={handleSaveDailyReport}
-            onSavePublicConfig={handleSavePublicConfig}
             onNotify={showToast}
           />
         )}
@@ -1667,9 +1415,7 @@ export default function App() {
       {/* Compact mobile bottom navigation bar (52px + safe-area inset) */}
       <nav
         aria-label="Navigation rapide mobile"
-        className={`md:hidden fixed inset-x-0 bottom-0 z-40 h-[calc(3.25rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] border-t border-line bg-surface/95 backdrop-blur-xs shadow-[0_-4px_14px_rgba(11,30,120,0.06)] grid ${
-          isAdmin ? 'grid-cols-4' : 'grid-cols-3'
-        }`}
+        className="md:hidden fixed inset-x-0 bottom-0 z-40 h-[calc(3.25rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] border-t border-line bg-surface/95 backdrop-blur-xs shadow-[0_-4px_14px_rgba(11,30,120,0.06)] grid grid-cols-3"
       >
         <button
           type="button"
@@ -1705,23 +1451,6 @@ export default function App() {
           />
           <span>Commandes</span>
         </button>
-
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setActivePage('admin')}
-            className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all duration-150 active:scale-[0.94] min-h-[48px] ${
-              activePage === 'admin' ? 'text-cobalt' : 'text-ink-subtle hover:text-navy'
-            }`}
-          >
-            <ShieldCheck
-              className="h-4.5 w-4.5"
-              strokeWidth={activePage === 'admin' ? 2.2 : 1.8}
-              aria-hidden="true"
-            />
-            <span>Admin</span>
-          </button>
-        )}
 
         <button
           type="button"
