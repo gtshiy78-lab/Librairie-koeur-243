@@ -1,5 +1,6 @@
 import { RefreshCw, Send } from 'lucide-react';
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { BOOKS } from '../data/books';
 import { auth } from '../firebase';
 import {
   AdminIntegrationStatus,
@@ -29,7 +30,10 @@ interface AdminDashboardProps {
   onNotify: (msg: string) => void;
 }
 
-type AdminTab = 'overview' | 'orders' | 'macrodroid' | 'reports' | 'settings';
+type AdminTab = 'overview' | 'orders' | 'catalog' | 'macrodroid' | 'reports' | 'settings';
+type AdminOrderFilter = 'pending' | 'confirmed' | 'expired' | 'all';
+type MacroSubTab = 'status' | 'inbound' | 'audit' | 'outbox';
+type ReportSubTab = 'preview' | 'archives';
 
 export function AdminDashboard({
   orders,
@@ -43,6 +47,10 @@ export function AdminDashboard({
   onNotify,
 }: AdminDashboardProps) {
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [orderFilter, setOrderFilter] = useState<AdminOrderFilter>('pending');
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [macroSubTab, setMacroSubTab] = useState<MacroSubTab>('status');
+  const [reportSubTab, setReportSubTab] = useState<ReportSubTab>('preview');
   const [integration, setIntegration] = useState<AdminIntegrationStatus | null>(null);
   const [loadingIntegration, setLoadingIntegration] = useState(false);
 
@@ -189,6 +197,13 @@ export function AdminDashboard({
       completedRefunds,
     };
   }, [orders, users]);
+
+  const filteredAdminOrders = useMemo(() => {
+    if (orderFilter === 'all') return orders;
+    if (orderFilter === 'confirmed') return orders.filter((o) => o.status === 'confirmed');
+    if (orderFilter === 'expired') return orders.filter((o) => o.status === 'expired');
+    return orders.filter((o) => o.status === 'pending_payment' || o.status === 'needs_review');
+  }, [orders, orderFilter]);
 
   const buildDailyReport = (): DailyReportRecord => {
     const lubDate = new Intl.DateTimeFormat('en-CA', {
@@ -383,641 +398,683 @@ export function AdminDashboard({
     });
   };
 
+  const adminTabs: Array<{ id: AdminTab; label: string; shortLabel: string }> = [
+    { id: 'overview', label: 'Synthèse', shortLabel: 'Stats' },
+    { id: 'orders', label: `Commandes (${orders.length})`, shortLabel: `Cmd(${orders.length})` },
+    { id: 'catalog', label: `Livres (${BOOKS.length})`, shortLabel: 'Livre' },
+    { id: 'macrodroid', label: 'MacroDroid & SMS', shortLabel: 'SMS' },
+    { id: 'reports', label: 'Rapport 18h', shortLabel: '18h' },
+    { id: 'settings', label: 'Configuration', shortLabel: 'Config' },
+  ];
+
   return (
-    <section className="mx-auto max-w-[1280px] px-3.5 sm:px-6 lg:px-8 py-7 sm:py-10 lg:py-14">
-      <div className="border-b border-line pb-4 sm:pb-5">
-        <p className="text-xs font-medium text-ink-muted">Espace réservé</p>
-        <h1 className="mt-1 font-editorial text-2xl sm:text-3xl lg:text-4xl font-semibold text-ink leading-tight">
-          Administration — Librairie Kœur
-        </h1>
-      </div>
-
-      {/* Tabs */}
-      <div className="mt-5 sm:mt-6 flex items-center gap-1.5 overflow-x-auto border-b border-line pb-3.5 -mx-3.5 px-3.5 sm:mx-0 sm:px-0 sm:flex-wrap">
-        {(
-          [
-            ['overview', 'Synthèse'],
-            ['orders', `Commandes (${orders.length})`],
-            ['macrodroid', 'MacroDroid & SMS'],
-            ['reports', 'Rapport 18h'],
-            ['settings', 'Configuration'],
-          ] as Array<[AdminTab, string]>
-        ).map(([id, label]) => (
+    <section className="mx-auto flex h-[calc(100dvh-6.25rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] md:h-auto max-w-[1280px] flex-col px-2.5 sm:px-6 lg:px-8 pt-2 pb-2 md:py-10">
+      {/* Compact pinned header + 6-column zero-scroll tab bar */}
+      <div className="shrink-0 space-y-2 border-b border-line pb-2 sm:pb-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="font-editorial text-lg sm:text-3xl font-bold text-ink leading-tight truncate">
+              Administration
+            </h1>
+            <p className="hidden sm:block text-xs text-ink-muted">
+              Espace réservé · Librairie Kœur
+            </p>
+          </div>
           <button
-            key={id}
             type="button"
-            onClick={() => setTab(id)}
-            className={`cursor-pointer rounded-sm px-3.5 sm:px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
-              tab === id
-                ? 'bg-ink text-white'
-                : 'border border-line bg-surface text-ink-muted hover:text-ink'
-            }`}
+            onClick={() => void fetchIntegrationStatus()}
+            className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-ink hover:border-ink min-h-[32px] shrink-0"
           >
-            {label}
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingIntegration ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Actualiser</span>
           </button>
-        ))}
+        </div>
+
+        <div className="grid grid-cols-6 sm:flex sm:flex-wrap gap-1 sm:gap-1.5">
+          {adminTabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`cursor-pointer rounded-md px-1 sm:px-3.5 py-1.5 sm:py-2 text-[10px] sm:text-xs font-semibold transition-colors whitespace-nowrap min-h-[32px] sm:min-h-[38px] text-center truncate ${
+                tab === item.id
+                  ? 'bg-ink text-white'
+                  : 'border border-line bg-surface text-ink-muted hover:text-ink'
+              }`}
+            >
+              <span className="sm:hidden">{item.shortLabel}</span>
+              <span className="hidden sm:inline">{item.label}</span>
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Overview Tab */}
-      {tab === 'overview' && (
-        <div className="mt-6 sm:mt-8 space-y-6 sm:space-y-8">
-          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-5">
-            <div className="border border-line bg-surface p-4 sm:p-5 min-w-0">
-              <p className="text-xs text-ink-subtle">Encaissé CDF</p>
-              <p className="mt-2 font-editorial text-2xl sm:text-3xl font-semibold text-ink tabular-nums break-words">
-                {formatMoney(metrics.receivedCdf, 'CDF')}
-              </p>
-            </div>
-            <div className="border border-line bg-surface p-4 sm:p-5 min-w-0">
-              <p className="text-xs text-ink-subtle">Encaissé USD</p>
-              <p className="mt-2 font-editorial text-2xl sm:text-3xl font-semibold text-ink tabular-nums break-words">
-                {formatMoney(metrics.receivedUsd, 'USD')}
-              </p>
-            </div>
-            <div className="border border-line bg-surface p-4 sm:p-5 min-w-0">
-              <p className="text-xs text-ink-subtle">Livres vendus</p>
-              <p className="mt-2 font-editorial text-2xl sm:text-3xl font-semibold text-ink tabular-nums">
-                {metrics.totalBooksSold}
-              </p>
-            </div>
-            <div className="border border-line bg-surface p-4 sm:p-5 min-w-0">
-              <p className="text-xs text-ink-subtle">En attente / Expirées</p>
-              <p className="mt-2 font-editorial text-2xl sm:text-3xl font-semibold text-ink tabular-nums">
-                {metrics.pending.length} / {metrics.expired.length}
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            <div className="border border-line bg-surface p-5 text-sm">
-              <p className="font-medium text-ink">Crédits clients disponibles</p>
-              <p className="mt-2 text-ink-muted tabular-nums">
-                CDF : {formatMoney(metrics.totalCreditsCdf, 'CDF')}
-              </p>
-              <p className="text-ink-muted tabular-nums">
-                USD : {formatMoney(metrics.totalCreditsUsd, 'USD')}
-              </p>
-            </div>
-            <div className="border border-line bg-surface p-5 text-sm">
-              <p className="font-medium text-ink">Surplus enregistrés</p>
-              <p className="mt-2 text-ink-muted tabular-nums">
-                {metrics.surplusOrders.length} commande(s) avec surplus
-              </p>
-            </div>
-            <div className="border border-line bg-surface p-5 text-sm">
-              <p className="font-medium text-ink">Remboursements</p>
-              <p className="mt-2 text-ink-muted tabular-nums">
-                À effectuer : {metrics.pendingRefunds.length} · Effectués :{' '}
-                {metrics.completedRefunds.length}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Orders Tab */}
-      {tab === 'orders' && (
-        <div className="mt-8 space-y-5">
-          {orders.length === 0 ? (
-            <p className="text-sm text-ink-muted">Aucune commande enregistrée.</p>
-          ) : (
-            orders.map((order) => (
-              <div key={order.id} className="border border-line bg-surface p-4 sm:p-5 space-y-4">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-line pb-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-ink tabular-nums break-words">
-                      <span className="break-all">{order.id}</span> · {order.userName} ({order.userEmail})
-                    </p>
-                    <p className="text-xs text-ink-muted tabular-nums break-words mt-0.5">
-                      Tél : {order.payerPhone}
-                      {order.payerName ? ` · Titulaire USD : ${order.payerName}` : ''} · Devise :{' '}
-                      {order.currency}
-                    </p>
-                  </div>
-                  <div className="text-sm font-semibold text-ink tabular-nums shrink-0">
-                    {formatMoney(order.amountDue, order.currency)} · {order.status}
-                  </div>
-                </div>
-
-                {order.status !== 'confirmed' && order.status !== 'expired' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                    <input
-                      type="text"
-                      placeholder="Réf. transaction (ex. CI26...)"
-                      value={txRefMap[order.id] || ''}
-                      onChange={(e) =>
-                        setTxRefMap((p) => ({ ...p, [order.id]: e.target.value }))
-                      }
-                      className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-base sm:text-xs text-ink min-h-[42px]"
-                    />
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder={`Montant reçu (${order.currency})`}
-                      value={amountMap[order.id] ?? String(order.amountDue)}
-                      onChange={(e) =>
-                        setAmountMap((p) => ({ ...p, [order.id]: e.target.value }))
-                      }
-                      className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-base sm:text-xs text-ink tabular-nums min-h-[42px]"
-                    />
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="Frais transfert (optionnel)"
-                      value={feeMap[order.id] || ''}
-                      onChange={(e) =>
-                        setFeeMap((p) => ({ ...p, [order.id]: e.target.value }))
-                      }
-                      className="w-full rounded-sm border border-line bg-paper px-3 py-2 text-base sm:text-xs text-ink tabular-nums min-h-[42px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onConfirmPayment({
-                          order,
-                          transactionRef:
-                            (txRefMap[order.id] || '').trim() || `MAN_${Date.now()}`,
-                          amountReceived: Number(amountMap[order.id] ?? order.amountDue),
-                          transferFee: Number(feeMap[order.id] || 0),
-                        })
-                      }
-                      className="w-full cursor-pointer rounded-sm bg-cobalt px-3 py-2 text-xs font-medium text-white hover:bg-cobalt-hover min-h-[42px]"
-                    >
-                      Confirmer le paiement
-                    </button>
-                  </div>
-                )}
-
-                {order.refundStatus === 'pending' && (
-                  <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 text-xs">
-                    <span className="text-ink-muted">
-                      Remboursement en attente (surplus :{' '}
-                      {formatMoney(order.surplusAmount, order.currency)})
-                    </span>
-                    <input
-                      type="number"
-                      step="any"
-                      placeholder="Frais transfert"
-                      value={feeMap[order.id] ?? String(order.transferFee || 0)}
-                      onChange={(e) =>
-                        setFeeMap((p) => ({ ...p, [order.id]: e.target.value }))
-                      }
-                      className="w-full sm:w-36 rounded-sm border border-line bg-paper px-3 py-2 text-base sm:text-xs tabular-nums min-h-[40px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onMarkRefundCompleted(
-                          order,
-                          Number(feeMap[order.id] ?? order.transferFee ?? 0),
-                        )
-                      }
-                      className="w-full sm:w-auto cursor-pointer rounded-sm bg-ink px-3.5 py-2 font-medium text-white hover:bg-cobalt min-h-[40px]"
-                    >
-                      Marquer remboursé
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      )}
-
-      {/* MacroDroid Tab */}
-      {tab === 'macrodroid' && (
-        <div className="mt-6 sm:mt-8 space-y-6 sm:space-y-8">
-          <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-              <div className="min-w-0">
-                <h2 className="font-editorial text-xl sm:text-2xl font-semibold text-ink leading-tight">
-                  État des intégrations MacroDroid
-                </h2>
-                <p className="text-xs text-ink-muted mt-0.5">
-                  Heure actuelle à Lubumbashi : {integration?.lubumbashiNow || '—'}
+      {/* Bounded tab body */}
+      <div className="flex-1 min-h-0 overflow-y-auto pt-2.5 sm:pt-6">
+        {/* Overview Tab — zero scroll on 320x568 */}
+        {tab === 'overview' && (
+          <div className="space-y-2.5 sm:space-y-5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
+              <div className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 min-w-0">
+                <p className="text-[10px] sm:text-xs text-ink-subtle">Encaissé CDF</p>
+                <p className="mt-1 font-editorial text-lg sm:text-2xl font-bold text-ink tabular-nums break-words leading-tight">
+                  {formatMoney(metrics.receivedCdf, 'CDF')}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => void fetchIntegrationStatus()}
-                className="inline-flex w-full sm:w-auto cursor-pointer items-center justify-center gap-1.5 rounded-sm border border-line px-3.5 py-2 text-xs font-medium text-ink hover:border-ink min-h-[40px] shrink-0"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${loadingIntegration ? 'animate-spin' : ''}`} />
-                <span>Actualiser</span>
-              </button>
+              <div className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 min-w-0">
+                <p className="text-[10px] sm:text-xs text-ink-subtle">Encaissé USD</p>
+                <p className="mt-1 font-editorial text-lg sm:text-2xl font-bold text-ink tabular-nums break-words leading-tight">
+                  {formatMoney(metrics.receivedUsd, 'USD')}
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 min-w-0">
+                <p className="text-[10px] sm:text-xs text-ink-subtle">Livres vendus</p>
+                <p className="mt-1 font-editorial text-lg sm:text-2xl font-bold text-ink tabular-nums leading-tight">
+                  {metrics.totalBooksSold}
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 min-w-0">
+                <p className="text-[10px] sm:text-xs text-ink-subtle">Attente / Expirées</p>
+                <p className="mt-1 font-editorial text-lg sm:text-2xl font-bold text-ink tabular-nums leading-tight">
+                  {metrics.pending.length + metrics.needsReview.length} / {metrics.expired.length}
+                </p>
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-              {[
-                ['SMS clients (désactivé — écran intégré)', false, ''],
-                ['Macro 2 (Rapport quotidien)', integration?.configured.macro2DailyReportWebhook, ''],
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-4 text-xs">
+              <div className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 flex sm:block items-center justify-between gap-2">
+                <p className="font-semibold text-ink">Crédits clients</p>
+                <p className="text-ink-muted tabular-nums sm:mt-1.5 text-[11px] sm:text-xs">
+                  {formatMoney(metrics.totalCreditsCdf, 'CDF')} ·{' '}
+                  {formatMoney(metrics.totalCreditsUsd, 'USD')}
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 flex sm:block items-center justify-between gap-2">
+                <p className="font-semibold text-ink">Surplus détectés</p>
+                <p className="text-ink-muted tabular-nums sm:mt-1.5">
+                  {metrics.surplusOrders.length} commande(s)
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 flex sm:block items-center justify-between gap-2">
+                <p className="font-semibold text-ink">Remboursements</p>
+                <p className="text-ink-muted tabular-nums sm:mt-1.5">
+                  Att. {metrics.pendingRefunds.length} · Fait {metrics.completedRefunds.length}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setTab('orders')}
+                className="cursor-pointer rounded-xl bg-cobalt px-3 py-2.5 text-xs font-semibold text-white hover:bg-cobalt-hover min-h-[40px]"
+              >
+                Gérer les paiements ({metrics.pending.length + metrics.needsReview.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('reports')}
+                className="cursor-pointer rounded-xl border border-line bg-surface px-3 py-2.5 text-xs font-semibold text-navy hover:border-cobalt min-h-[40px]"
+              >
+                Rapport quotidien 18h
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Orders / Payments Tab */}
+        {tab === 'orders' && (
+          <div className="space-y-2.5 sm:space-y-4">
+            <div className="grid grid-cols-4 sm:flex gap-1.5">
+              {(
                 [
-                  'Secret x-macrodroid-secret',
-                  integration?.configured.macrodroidSecret,
-                  '',
-                ],
-                [
-                  'Secret PDF DOWNLOAD_TOKEN_SECRET',
-                  integration?.configured.downloadTokenSecret,
-                  integration?.configured.downloadTokenSecret ? 'Stable après redémarrage' : 'Éphémère (à définir dans Secrets)',
-                ],
-                ['URL publique APP_PUBLIC_URL', integration?.configured.publicUrl, ''],
-                [
-                  `Numéros admin (${integration?.configured.adminPhonesCount || 0}/2)`,
-                  (integration?.configured.adminPhonesCount || 0) >= 1,
-                  (integration?.configured.adminPhonesCount || 0) === 1
-                    ? 'Configuré (ADMIN_PHONE_2 facultatif)'
-                    : '',
-                ],
-              ].map(([label, ok, detail]) => (
-                <div key={String(label)} className="border border-line bg-paper p-3.5">
-                  <p className="font-medium text-ink">{label}</p>
-                  <p className={`mt-1 ${ok ? 'text-cobalt' : 'text-ink-subtle'}`}>
-                    {detail || (ok ? 'Configuré' : 'À configurer dans Secrets')}
-                  </p>
-                </div>
+                  ['pending', 'Attente'],
+                  ['confirmed', 'Validées'],
+                  ['expired', 'Expirées'],
+                  ['all', 'Toutes'],
+                ] as Array<[AdminOrderFilter, string]>
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setOrderFilter(id)}
+                  className={`cursor-pointer rounded-lg px-2 sm:px-3 py-1.5 text-[11px] font-semibold min-h-[32px] ${
+                    orderFilter === id
+                      ? 'bg-navy text-white'
+                      : 'border border-line bg-surface text-ink-muted hover:text-navy'
+                  }`}
+                >
+                  {label}
+                </button>
               ))}
             </div>
 
-            <div className="border-t border-line pt-4 text-xs text-ink-muted space-y-1 break-words">
-              <p>
-                Endpoint de confirmation prévu :{' '}
-                <code className="text-ink font-medium break-all">
-                  {integration?.confirmEndpointExpected || '/api/macrodroid/confirm'}
-                </code>
-              </p>
-              <p>
-                Événement rapport 18h :{' '}
-                <code className="text-ink font-medium break-all">
-                  {integration?.dailyReportWebhookEvent || 'librairie_koeur_rapport'}
-                </code>
-              </p>
-              <p>
-                Journal durable : {integration?.storeStats?.confirmationsCount || 0} SMS ·{' '}
-                {integration?.storeStats?.processedRefsCount || 0} réf. anti-doublon ·{' '}
-                {integration?.storeStats?.auditLogsCount || 0} entrées d&apos;audit
-              </p>
-            </div>
-          </div>
-
-          {/* Inbound confirmations */}
-          <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
-            <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-ink">
-              SMS Mobile Money reçus (Macro 3 &amp; 4)
-            </h3>
-            {!integration?.inboundConfirmations.length ? (
-              <p className="text-sm text-ink-muted break-words">
-                Aucune confirmation reçue via <code className="break-all">/api/macrodroid/confirm</code> pour le moment.
+            {filteredAdminOrders.length === 0 ? (
+              <p className="rounded-xl border border-line bg-surface p-5 text-center text-xs text-ink-muted">
+                Aucune commande dans ce filtre.
               </p>
             ) : (
-              <div className="divide-y divide-line">
-                {integration.inboundConfirmations.map((cnf) => (
-                  <div
-                    key={cnf.id}
-                    className="py-4 flex flex-col lg:flex-row lg:items-start justify-between gap-3 text-xs"
-                  >
-                    <div className="space-y-1 max-w-3xl min-w-0 break-words">
-                      <p className="font-medium text-ink tabular-nums break-words">
-                        {cnf.transactionRef} · {formatMoney(cnf.amountReceived, cnf.currency)} ·{' '}
-                        {cnf.payerName || 'NOM NON EXTRAIT'}
-                        {cnf.payerPhone ? ` (${cnf.payerPhone})` : ''}
-                      </p>
-                      <p className="text-ink-muted break-words">{cnf.rawSms}</p>
-                      <p className="text-[11px] text-ink-subtle break-words">
-                        Statut :{' '}
-                        <strong className="text-ink">
-                          {cnf.reconciliationStatus || 'pending'}
-                        </strong>{' '}
-                        · Émetteur SMS :{' '}
-                        <strong className="text-ink">
-                          {cnf.senderVerified || 'missing_sender'}
-                          {cnf.senderNumber ? ` (${cnf.senderNumber})` : ''}
-                        </strong>{' '}
-                        · Format : {cnf.formatDetected}
-                      </p>
-                      {cnf.decisionReason && (
-                        <p className="text-[11px] text-ink-muted">{cnf.decisionReason}</p>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-2 shrink-0">
-                      {cnf.reconciliationStatus === 'matched' ? (
-                        <span className="text-cobalt font-medium whitespace-nowrap py-1.5">
-                          Rapproché &amp; validé
-                        </span>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => void handleReconcileInbound(cnf)}
-                            className="cursor-pointer rounded-sm bg-cobalt px-3 py-1.5 font-medium text-white hover:bg-cobalt-hover whitespace-nowrap"
-                          >
-                            Rapprocher
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleManualClassify(
-                                cnf,
-                                'unexpected',
-                                'Classé manuellement comme transfert personnel/inattendu (hors ventes).',
-                              )
-                            }
-                            className="cursor-pointer rounded-sm border border-line px-3 py-1.5 font-medium text-ink hover:border-ink whitespace-nowrap"
-                          >
-                            Inattendu
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleManualClassify(
-                                cnf,
-                                'rejected',
-                                'Rejeté manuellement après contrôle administrateur.',
-                              )
-                            }
-                            className="cursor-pointer rounded-sm border border-line px-3 py-1.5 font-medium text-[#8B2626] hover:border-[#8B2626] whitespace-nowrap"
-                          >
-                            Rejeter
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Audit Logs */}
-          {Boolean(integration?.auditLogs?.length) && (
-            <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
-              <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-ink">
-                Historique d&apos;audit des rapprochements
-              </h3>
-              <div className="divide-y divide-line text-xs">
-                {integration!.auditLogs!.slice(0, 20).map((log) => (
-                  <div key={log.id} className="py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4">
-                    <div className="min-w-0 break-words">
-                      <p className="font-medium text-ink break-words">
-                        {log.action}
-                        {log.transactionRef ? ` · ${log.transactionRef}` : ''}
-                        {log.newStatus ? ` → ${log.newStatus}` : ''}
-                      </p>
-                      <p className="text-ink-muted mt-0.5 break-words">
-                        {log.note} ({log.actor})
-                      </p>
-                    </div>
-                    <span className="text-ink-subtle tabular-nums shrink-0">
-                      {log.at.slice(11, 19)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Outbox Queue */}
-          <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-              <h3 className="font-editorial text-xl sm:text-2xl font-semibold text-ink">
-                File d’envoi SMS sortants
-              </h3>
-              <button
-                type="button"
-                onClick={() => void handleRetryOutbox()}
-                className="w-full sm:w-auto cursor-pointer rounded-sm border border-line px-3.5 py-2 text-xs font-medium text-ink hover:border-ink min-h-[40px]"
-              >
-                Relancer la file
-              </button>
-            </div>
-            {!integration?.outboundJobs.length ? (
-              <p className="text-sm text-ink-muted">Aucun envoi en file.</p>
-            ) : (
-              <div className="divide-y divide-line text-xs">
-                {integration.outboundJobs.map((job) => {
-                  const statusLabel =
-                    job.target === 'daily_report'
-                      ? job.status === 'sms_sent'
-                        ? 'Action SMS confirmée (MacroDroid — livraison opérateur non prouvée)'
-                        : job.status === 'webhook_dispatched'
-                          ? `Transmis au webhook (${job.sentTasksCount ?? 0}/${job.totalTasksCount ?? job.smsPartsCount ?? 0} confirmé(s))`
-                          : job.status === 'failed'
-                            ? `Échec partiel ou total (${job.sentTasksCount ?? 0}/${job.totalTasksCount ?? job.smsPartsCount ?? 0} confirmé(s))`
-                            : 'En file d’attente'
-                      : job.status === 'sms_sent'
-                        ? 'SMS envoyé (confirmé téléphone)'
-                        : job.status === 'macrodroid_received'
-                          ? 'Reçu par MacroDroid'
-                          : job.status === 'webhook_dispatched'
-                            ? 'Transmis au webhook (téléphone non confirmé)'
-                            : job.status === 'sent'
-                              ? 'Transmis (ancien statut)'
-                              : job.status === 'failed'
-                                ? 'Échec'
-                                : 'En file d’attente';
-                  const diag = job.diagnostics;
+              <div className="space-y-2">
+                {filteredAdminOrders.map((order) => {
+                  const isOpen = expandedOrderId === order.id;
+                  const canConfirm = order.status !== 'confirmed' && order.status !== 'expired';
                   return (
-                    <div key={job.id} className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1.5 sm:gap-4">
-                      <div className="min-w-0 break-words space-y-0.5">
-                        <p className="font-medium text-ink break-words">
-                          {job.eventType}
-                          {job.orderId ? ` · ${job.orderId}` : ''} ·{' '}
-                          <span
-                            className={
-                              job.status === 'sms_sent'
-                                ? 'text-success font-semibold'
-                                : job.status === 'failed'
-                                  ? 'text-[#b91c1c] font-semibold'
-                                  : 'text-cobalt font-semibold'
-                            }
-                          >
-                            {statusLabel}
-                          </span>{' '}
-                          ({job.attempts} essai(s))
-                        </p>
-                        {diag && (
-                          <p className="text-[11px] text-ink-muted break-words tabular-nums">
-                            {job.target === 'daily_report' ? (
-                              <>
-                                Admins ({diag.adminPhonesCount ?? 0}) : {diag.maskedPhone} ·
-                                Tâches SMS : {diag.sentTasksCount ?? 0}/{diag.totalTasksCount ?? diag.smsPartsCount ?? 0} confirmée(s)
-                                {(diag.dispatchedTasksCount ?? 0) > 0 ? ` · ${diag.dispatchedTasksCount} en attente callback` : ''}
-                                {(diag.failedTasksCount ?? 0) > 0 ? ` · ${diag.failedTasksCount} en échec` : ''} ·
-                                smsText: {diag.hasSmsText ? `OK (${diag.smsTextLength} car.)` : 'ABSENT'}
-                              </>
-                            ) : (
-                              <>
-                                Tél : {diag.maskedPhone} · phone: {diag.hasPhone ? 'OK' : 'ABSENT'} ·
-                                smsText: {diag.hasSmsText ? `OK (${diag.smsTextLength} car.)` : 'ABSENT'}
-                              </>
-                            )}
-                            {diag.httpStatus !== undefined ? ` · HTTP ${diag.httpStatus}` : ''}
-                            {diag.responsePreview ? ` · Réponse: "${diag.responsePreview}"` : ''}
+                    <div
+                      key={order.id}
+                      className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs sm:text-sm font-bold text-ink tabular-nums break-all">
+                            {order.id} · {order.payerPhone}
                           </p>
-                        )}
-                        {job.target === 'daily_report' && Array.isArray(job.tasks) && job.tasks.length > 0 && (
-                          <div className="pt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-ink-subtle tabular-nums">
-                            {job.tasks.map((t) => (
-                              <span key={t.messageId}>
-                                {t.maskedPhone} [{t.messageIndex}/{t.totalMessages}]:{' '}
-                                <span
-                                  className={
-                                    t.status === 'message_sent'
-                                      ? 'text-success font-medium'
-                                      : t.status === 'failed'
-                                        ? 'text-[#b91c1c] font-medium'
-                                        : 'text-cobalt'
-                                  }
-                                >
-                                  {t.status}
-                                </span>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {job.lastError && (
-                          <p className="text-[#b91c1c] mt-0.5 break-words">{job.lastError}</p>
-                        )}
+                          <p className="text-[11px] text-ink-muted truncate">
+                            {order.userName}
+                            {order.payerName ? ` · ${order.payerName}` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums">
+                          <p className="text-xs sm:text-sm font-extrabold text-navy">
+                            {formatMoney(order.amountDue, order.currency)}
+                          </p>
+                          <p className="text-[10px] font-semibold text-ink-subtle">
+                            {order.status}
+                          </p>
+                        </div>
                       </div>
-                      <span className="text-ink-subtle tabular-nums shrink-0">
-                        {job.createdAt.slice(11, 19)}
-                      </span>
+
+                      {(canConfirm || order.refundStatus === 'pending') && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedOrderId(isOpen ? null : order.id)}
+                          className="w-full sm:w-auto cursor-pointer rounded-lg border border-cobalt-border bg-cobalt-soft px-3 py-1.5 text-[11px] font-semibold text-cobalt min-h-[32px]"
+                        >
+                          {isOpen
+                            ? 'Masquer le formulaire'
+                            : canConfirm
+                              ? 'Traiter / Confirmer le paiement'
+                              : 'Clôturer le remboursement'}
+                        </button>
+                      )}
+
+                      {isOpen && canConfirm && (
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-line">
+                          <input
+                            type="text"
+                            placeholder="Réf. tx (CI26...)"
+                            value={txRefMap[order.id] || ''}
+                            onChange={(e) =>
+                              setTxRefMap((p) => ({ ...p, [order.id]: e.target.value }))
+                            }
+                            className="col-span-2 lg:col-span-1 w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-xs text-ink min-h-[36px]"
+                          />
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder={`Reçu (${order.currency})`}
+                            value={amountMap[order.id] ?? String(order.amountDue)}
+                            onChange={(e) =>
+                              setAmountMap((p) => ({ ...p, [order.id]: e.target.value }))
+                            }
+                            className="w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-xs text-ink tabular-nums min-h-[36px]"
+                          />
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder="Frais (opt.)"
+                            value={feeMap[order.id] || ''}
+                            onChange={(e) =>
+                              setFeeMap((p) => ({ ...p, [order.id]: e.target.value }))
+                            }
+                            className="w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-xs text-ink tabular-nums min-h-[36px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onConfirmPayment({
+                                order,
+                                transactionRef:
+                                  (txRefMap[order.id] || '').trim() || `MAN_${Date.now()}`,
+                                amountReceived: Number(amountMap[order.id] ?? order.amountDue),
+                                transferFee: Number(feeMap[order.id] || 0),
+                              })
+                            }
+                            className="col-span-2 lg:col-span-1 w-full cursor-pointer rounded-lg bg-cobalt px-3 py-1.5 text-xs font-semibold text-white hover:bg-cobalt-hover min-h-[36px]"
+                          >
+                            Confirmer le paiement
+                          </button>
+                        </div>
+                      )}
+
+                      {isOpen && order.refundStatus === 'pending' && (
+                        <div className="flex flex-wrap items-center gap-2 text-xs border-t border-line pt-2">
+                          <span className="text-ink-muted">
+                            Surplus : {formatMoney(order.surplusAmount, order.currency)}
+                          </span>
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder="Frais"
+                            value={feeMap[order.id] ?? String(order.transferFee || 0)}
+                            onChange={(e) =>
+                              setFeeMap((p) => ({ ...p, [order.id]: e.target.value }))
+                            }
+                            className="w-24 rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-xs tabular-nums min-h-[34px]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onMarkRefundCompleted(
+                                order,
+                                Number(feeMap[order.id] ?? order.transferFee ?? 0),
+                              )
+                            }
+                            className="cursor-pointer rounded-lg bg-ink px-3 py-1.5 font-semibold text-white hover:bg-cobalt min-h-[34px]"
+                          >
+                            Marquer remboursé
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
               </div>
             )}
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Daily Reports Tab */}
-      {tab === 'reports' && (
-        <div className="mt-6 sm:mt-8 space-y-6">
-          <div className="border border-line bg-surface p-4 sm:p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
-              <div className="min-w-0">
-                <h2 className="font-editorial text-xl sm:text-2xl font-semibold text-ink leading-tight">
-                  Rapport quotidien (18 h, heure de Lubumbashi)
-                </h2>
-                <p className="text-xs text-ink-muted mt-1 break-words">
-                  Contrat webhook : <code className="break-all">librairie_koeur_rapport</code> — montants CDF puis USD
-                  séparés, envoyés aux numéros administrateurs configurés (1 ou 2).
-                </p>
+        {/* Catalog / Books Tab — compact overview of official catalog */}
+        {tab === 'catalog' && (
+          <div className="space-y-2.5">
+            {BOOKS.map((book) => (
+              <div
+                key={book.id}
+                className="rounded-xl border border-line bg-surface p-3 sm:p-5 flex gap-3 items-start"
+              >
+                <img
+                  src={book.imageUrl}
+                  alt={book.title}
+                  className="w-16 sm:w-20 aspect-[3/4] object-contain rounded-lg border border-line bg-[#F8FAFC] shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-1 text-xs">
+                  <p className="text-[10px] font-bold uppercase text-cobalt">
+                    {book.category} · Officiel
+                  </p>
+                  <h2 className="font-editorial text-lg sm:text-xl font-bold text-navy leading-tight">
+                    {book.title}
+                  </h2>
+                  <p className="text-ink-muted">{book.author}</p>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1 pt-1.5 border-t border-line tabular-nums">
+                    <span>
+                      Prix CDF : <strong className="text-navy">{formatMoney(book.priceCdf, 'CDF')}</strong>
+                    </span>
+                    <span>
+                      Pages : <strong className="text-navy">{book.pages}</strong>
+                    </span>
+                    <span className="col-span-2 truncate">
+                      ISBN : <strong className="text-navy">{book.isbn}</strong>
+                    </span>
+                    <span className="col-span-2 text-success font-semibold">
+                      PDF protégé : {book.hasAttachedPdf ? 'Configuré' : 'Absent'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* MacroDroid Tab — split into 4 zero-scroll sub-tabs */}
+        {tab === 'macrodroid' && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  ['status', 'État'],
+                  ['inbound', `Reçus (${integration?.inboundConfirmations.length || 0})`],
+                  ['audit', 'Audit'],
+                  ['outbox', 'File SMS'],
+                ] as Array<[MacroSubTab, string]>
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setMacroSubTab(id)}
+                  className={`cursor-pointer rounded-lg px-1.5 py-1.5 text-[10px] sm:text-xs font-semibold min-h-[32px] truncate ${
+                    macroSubTab === id
+                      ? 'bg-navy text-white'
+                      : 'border border-line bg-surface text-ink-muted hover:text-navy'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {macroSubTab === 'status' && (
+              <div className="rounded-xl border border-line bg-surface p-3 sm:p-5 space-y-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] sm:text-xs">
+                  {[
+                    ['SMS clients', false, 'Désactivé (intégré)'],
+                    ['Macro 2 (18h)', integration?.configured.macro2DailyReportWebhook, ''],
+                    ['Secret webhook', integration?.configured.macrodroidSecret, ''],
+                    [
+                      'Secret PDF',
+                      integration?.configured.downloadTokenSecret,
+                      integration?.configured.downloadTokenSecret ? 'Stable' : 'Éphémère',
+                    ],
+                    ['APP_PUBLIC_URL', integration?.configured.publicUrl, ''],
+                    [
+                      `Admins (${integration?.configured.adminPhonesCount || 0}/2)`,
+                      (integration?.configured.adminPhonesCount || 0) >= 1,
+                      '',
+                    ],
+                  ].map(([label, ok, detail]) => (
+                    <div key={String(label)} className="rounded-lg border border-line bg-paper p-2">
+                      <p className="font-semibold text-ink truncate">{label}</p>
+                      <p className={`text-[10px] sm:text-[11px] truncate ${ok ? 'text-cobalt font-medium' : 'text-ink-subtle'}`}>
+                        {detail || (ok ? 'Configuré' : 'À définir')}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+                <div className="border-t border-line pt-2 text-[10px] sm:text-xs text-ink-muted space-y-0.5 tabular-nums">
+                  <p className="truncate">
+                    Lubumbashi : <strong className="text-ink">{integration?.lubumbashiNow || '—'}</strong>
+                  </p>
+                  <p className="truncate">
+                    Journal : {integration?.storeStats?.confirmationsCount || 0} SMS ·{' '}
+                    {integration?.storeStats?.processedRefsCount || 0} réf. ·{' '}
+                    {integration?.storeStats?.auditLogsCount || 0} logs
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {macroSubTab === 'inbound' && (
+              <div className="rounded-xl border border-line bg-surface p-3 sm:p-5 space-y-2.5">
+                {!integration?.inboundConfirmations.length ? (
+                  <p className="text-xs text-ink-muted">
+                    Aucune confirmation reçue via <code>/api/macrodroid/confirm</code>.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-line">
+                    {integration.inboundConfirmations.map((cnf) => (
+                      <div key={cnf.id} className="py-2.5 space-y-1.5 text-xs">
+                        <p className="font-semibold text-ink tabular-nums break-words">
+                          {cnf.transactionRef} · {formatMoney(cnf.amountReceived, cnf.currency)}
+                        </p>
+                        <p className="text-[11px] text-ink-muted break-words line-clamp-2">
+                          {cnf.rawSms}
+                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="text-[10px] text-ink-subtle">
+                            {cnf.reconciliationStatus || 'pending'} · {cnf.senderVerified || 'missing'}
+                          </span>
+                          {cnf.reconciliationStatus === 'matched' ? (
+                            <span className="text-[11px] text-cobalt font-semibold">Validé</span>
+                          ) : (
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleReconcileInbound(cnf)}
+                                className="cursor-pointer rounded bg-cobalt px-2.5 py-1 text-[10px] font-semibold text-white"
+                              >
+                                Rapprocher
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleManualClassify(
+                                    cnf,
+                                    'unexpected',
+                                    'Classé manuellement comme transfert personnel/inattendu (hors ventes).',
+                                  )
+                                }
+                                className="cursor-pointer rounded border border-line px-2 py-1 text-[10px] font-medium text-ink"
+                              >
+                                Inattendu
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleManualClassify(
+                                    cnf,
+                                    'rejected',
+                                    'Rejeté manuellement après contrôle administrateur.',
+                                  )
+                                }
+                                className="cursor-pointer rounded border border-line px-2 py-1 text-[10px] font-medium text-[#8B2626]"
+                              >
+                                Rejeter
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {macroSubTab === 'audit' && (
+              <div className="rounded-xl border border-line bg-surface p-3 sm:p-5">
+                {!integration?.auditLogs?.length ? (
+                  <p className="text-xs text-ink-muted">Aucune entrée d’audit.</p>
+                ) : (
+                  <div className="divide-y divide-line text-[11px]">
+                    {integration.auditLogs.slice(0, 20).map((log) => (
+                      <div key={log.id} className="py-2 flex justify-between gap-2">
+                        <div className="min-w-0 break-words">
+                          <p className="font-semibold text-ink">
+                            {log.action}
+                            {log.transactionRef ? ` · ${log.transactionRef}` : ''}
+                            {log.newStatus ? ` → ${log.newStatus}` : ''}
+                          </p>
+                          <p className="text-ink-muted">{log.note}</p>
+                        </div>
+                        <span className="text-ink-subtle tabular-nums shrink-0">
+                          {log.at.slice(11, 19)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {macroSubTab === 'outbox' && (
+              <div className="rounded-xl border border-line bg-surface p-3 sm:p-5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-ink">File d’envoi SMS</p>
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryOutbox()}
+                    className="cursor-pointer rounded-lg border border-line px-2.5 py-1 text-[11px] font-semibold text-ink hover:border-ink min-h-[30px]"
+                  >
+                    Relancer
+                  </button>
+                </div>
+                {!integration?.outboundJobs.length ? (
+                  <p className="text-xs text-ink-muted">Aucun envoi en file.</p>
+                ) : (
+                  <div className="divide-y divide-line text-[11px]">
+                    {integration.outboundJobs.map((job) => (
+                      <div key={job.id} className="py-2 flex justify-between gap-2">
+                        <div className="min-w-0 break-words">
+                          <p className="font-semibold text-ink">
+                            {job.eventType} · {job.status} ({job.attempts})
+                          </p>
+                          {job.target === 'daily_report' && job.diagnostics && (
+                            <p className="text-[10px] text-ink-muted tabular-nums">
+                              Confirmées : {job.diagnostics.sentTasksCount ?? 0}/
+                              {job.diagnostics.totalTasksCount ?? job.diagnostics.smsPartsCount ?? 0}
+                            </p>
+                          )}
+                          {job.lastError && (
+                            <p className="text-[#b91c1c]">{job.lastError}</p>
+                          )}
+                        </div>
+                        <span className="text-ink-subtle tabular-nums shrink-0">
+                          {job.createdAt.slice(11, 19)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Daily Reports Tab */}
+        {tab === 'reports' && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="grid grid-cols-2 gap-1 flex-1 max-w-[200px]">
+                <button
+                  type="button"
+                  onClick={() => setReportSubTab('preview')}
+                  className={`cursor-pointer rounded-lg py-1.5 text-[11px] font-semibold min-h-[34px] ${
+                    reportSubTab === 'preview'
+                      ? 'bg-navy text-white'
+                      : 'border border-line bg-surface text-ink-muted'
+                  }`}
+                >
+                  Aperçu
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReportSubTab('archives')}
+                  className={`cursor-pointer rounded-lg py-1.5 text-[11px] font-semibold min-h-[34px] ${
+                    reportSubTab === 'archives'
+                      ? 'bg-navy text-white'
+                      : 'border border-line bg-surface text-ink-muted'
+                  }`}
+                >
+                  Archives ({reports.length})
+                </button>
               </div>
               <button
                 type="button"
                 onClick={() => void handleDispatchDailyReport()}
-                className="inline-flex w-full sm:w-auto cursor-pointer items-center justify-center gap-2 rounded-sm bg-cobalt px-4 py-2.5 text-xs font-medium text-white hover:bg-cobalt-hover whitespace-nowrap min-h-[44px] shrink-0"
+                className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-cobalt px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-white hover:bg-cobalt-hover whitespace-nowrap min-h-[34px] shrink-0"
               >
                 <Send className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Générer et envoyer le rapport</span>
+                <span>Envoyer 18h</span>
               </button>
             </div>
 
-            <pre className="max-w-full overflow-x-auto whitespace-pre-wrap break-words border border-line bg-paper p-3 sm:p-4 text-[11px] sm:text-xs text-ink leading-relaxed font-mono">
-              {buildDailyReport().summaryText}
-            </pre>
-          </div>
-
-          {reports.length > 0 && (
-            <div className="border border-line bg-surface p-4 sm:p-6 space-y-3">
-              <h3 className="font-editorial text-xl font-semibold text-ink">
-                Rapports archivés
-              </h3>
-              <div className="divide-y divide-line text-xs">
-                {reports.map((r) => (
-                  <div key={r.reportDate} className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1 sm:gap-4 tabular-nums">
-                    <span className="font-medium text-ink break-words">
-                      {r.reportDate} · {r.totalBooksSold} livre(s) ·{' '}
-                      {formatMoney(r.salesCdf, 'CDF')} | {formatMoney(r.salesUsd, 'USD')}
-                    </span>
-                    <span className="text-ink-muted shrink-0">{r.dispatchStatus}</span>
+            {reportSubTab === 'preview' ? (
+              <div className="rounded-xl border border-line bg-surface p-2.5 sm:p-4 space-y-2">
+                <p className="text-[11px] text-ink-muted">
+                  Contrat : <code>librairie_koeur_rapport</code> (CDF puis USD)
+                </p>
+                <pre className="max-h-[280px] sm:max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-paper p-2.5 text-[10px] sm:text-xs text-ink leading-snug font-mono">
+                  {buildDailyReport().summaryText}
+                </pre>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-line bg-surface p-3 sm:p-5">
+                {reports.length === 0 ? (
+                  <p className="text-xs text-ink-muted">Aucun rapport archivé.</p>
+                ) : (
+                  <div className="divide-y divide-line text-xs">
+                    {reports.map((r) => (
+                      <div key={r.reportDate} className="py-2.5 flex justify-between gap-2 tabular-nums">
+                        <span className="font-medium text-ink truncate">
+                          {r.reportDate} · {formatMoney(r.salesCdf, 'CDF')} |{' '}
+                          {formatMoney(r.salesUsd, 'USD')}
+                        </span>
+                        <span className="text-ink-subtle shrink-0">{r.dispatchStatus}</span>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Configurable Settings Tab — fits 320x568 without scroll */}
+        {tab === 'settings' && (
+          <form
+            onSubmit={(e) => void handleSaveSettingsSubmit(e)}
+            className="max-w-2xl rounded-xl border border-line bg-surface p-3 sm:p-5 space-y-2.5 sm:space-y-3.5"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] sm:text-xs font-semibold text-ink mb-1">
+                  Bénéficiaire
+                </label>
+                <input
+                  type="text"
+                  value={beneficiaryName}
+                  onChange={(e) => setBeneficiaryName(e.target.value)}
+                  className="w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-sm text-ink min-h-[38px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] sm:text-xs font-semibold text-ink mb-1">
+                  Numéro (10 chiffres)
+                </label>
+                <input
+                  type="text"
+                  maxLength={10}
+                  value={beneficiaryPhone}
+                  onChange={(e) => setBeneficiaryPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  className="w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-sm text-ink tabular-nums min-h-[38px]"
+                />
               </div>
             </div>
-          )}
-        </div>
-      )}
 
-      {/* Configurable Settings Tab */}
-      {tab === 'settings' && (
-        <form
-          onSubmit={(e) => void handleSaveSettingsSubmit(e)}
-          className="mt-6 sm:mt-8 max-w-2xl border border-line bg-surface p-4 sm:p-6 space-y-4"
-        >
-          <h2 className="font-editorial text-xl sm:text-2xl font-semibold text-ink">
-            Paramètres configurables
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-ink mb-1">Nom du bénéficiaire</label>
-              <input
-                type="text"
-                value={beneficiaryName}
-                onChange={(e) => setBeneficiaryName(e.target.value)}
-                className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink min-h-[44px]"
-              />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] sm:text-xs font-semibold text-ink mb-1">
+                  Taux (1 USD en CDF)
+                </label>
+                <input
+                  type="number"
+                  value={usdToCdfRate}
+                  onChange={(e) => setUsdToCdfRate(e.target.value)}
+                  className="w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-sm text-ink tabular-nums min-h-[38px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] sm:text-xs font-semibold text-ink mb-1">
+                  Expéditeurs SMS (436)
+                </label>
+                <input
+                  type="text"
+                  value={sendersText}
+                  onChange={(e) => setSendersText(e.target.value)}
+                  className="w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-sm text-ink tabular-nums min-h-[38px]"
+                />
+              </div>
             </div>
+
             <div>
-              <label className="block text-xs font-medium text-ink mb-1">
-                Numéro bénéficiaire (10 chiffres)
+              <label className="block text-[10px] sm:text-xs font-semibold text-ink mb-1">
+                Préfixes pris en charge (virgules)
               </label>
               <input
                 type="text"
-                maxLength={10}
-                value={beneficiaryPhone}
-                onChange={(e) => setBeneficiaryPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
-                className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink tabular-nums min-h-[44px]"
+                value={prefixesText}
+                onChange={(e) => setPrefixesText(e.target.value)}
+                className="w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base sm:text-sm text-ink tabular-nums min-h-[38px]"
               />
             </div>
-          </div>
 
-          <div>
-            <label className="block text-xs font-medium text-ink mb-1">
-              Taux de conversion indicatif (1 USD en CDF)
-            </label>
-            <input
-              type="number"
-              value={usdToCdfRate}
-              onChange={(e) => setUsdToCdfRate(e.target.value)}
-              className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink tabular-nums min-h-[44px]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-ink mb-1">
-              Préfixes opérateurs pris en charge (séparés par des virgules)
-            </label>
-            <input
-              type="text"
-              value={prefixesText}
-              onChange={(e) => setPrefixesText(e.target.value)}
-              className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink tabular-nums min-h-[44px]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-ink mb-1">
-              Expéditeurs SMS Mobile Money surveillés (ex. 436)
-            </label>
-            <input
-              type="text"
-              value={sendersText}
-              onChange={(e) => setSendersText(e.target.value)}
-              className="w-full rounded-sm border border-line bg-paper px-3 py-2.5 text-base sm:text-sm text-ink tabular-nums min-h-[44px]"
-            />
-          </div>
-
-          <button
-            type="submit"
-            className="w-full sm:w-auto cursor-pointer rounded-sm bg-cobalt px-5 py-2.5 text-sm font-medium text-white hover:bg-cobalt-hover min-h-[44px]"
-          >
-            Enregistrer la configuration
-          </button>
-        </form>
-      )}
+            <button
+              type="submit"
+              className="w-full sm:w-auto cursor-pointer rounded-xl bg-cobalt px-5 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-cobalt-hover min-h-[40px]"
+            >
+              Enregistrer la configuration
+            </button>
+          </form>
+        )}
+      </div>
     </section>
   );
 }

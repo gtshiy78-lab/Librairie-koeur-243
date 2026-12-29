@@ -24,12 +24,22 @@ interface PaymentAuthorizationScreenProps {
   onNotify: (msg: string) => void;
 }
 
+type DetailTab = 'instructions' | 'details';
+
 function detectIndicativeOperator(phone: string): string {
   const prefix = phone.replace(/\D+/g, '').slice(0, 3);
   if (['097', '098', '099', '096'].includes(prefix)) return 'Airtel Money';
   if (['081', '082', '083'].includes(prefix)) return 'M-Pesa (Vodacom)';
   if (['080', '084', '085', '089'].includes(prefix)) return 'Orange Money';
   return 'Airtel Money';
+}
+
+function shortOperatorLabel(operator: string): string {
+  if (operator.toLowerCase().includes('airtel')) return 'Airtel';
+  if (operator.toLowerCase().includes('m-pesa') || operator.toLowerCase().includes('vodacom'))
+    return 'M-Pesa';
+  if (operator.toLowerCase().includes('orange')) return 'Orange';
+  return operator;
 }
 
 function formatTimeClock(ms: number): string {
@@ -55,6 +65,9 @@ export function PaymentAuthorizationScreen({
   const [nowMs, setNowMs] = useState(Date.now());
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [busyBookId, setBusyBookId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<DetailTab>(
+    order.status === 'pending_payment' ? 'instructions' : 'details',
+  );
   const [selectedOperator, setSelectedOperator] = useState<string>(() => {
     const detected = detectIndicativeOperator(order.payerPhone);
     const exists = config.ussdGuides.some((g) => g.operator === detected);
@@ -77,6 +90,13 @@ export function PaymentAuthorizationScreen({
     order.status === 'pending_payment' && remainingMs <= 0
       ? 'expired'
       : order.status;
+
+  // Automatically reveal the PDF download tab when payment is confirmed/expired/needs_review
+  useEffect(() => {
+    if (effectiveStatus !== 'pending_payment') {
+      setDetailTab('details');
+    }
+  }, [effectiveStatus]);
 
   const isUnlocked =
     effectiveStatus === 'confirmed' &&
@@ -194,261 +214,284 @@ export function PaymentAuthorizationScreen({
   const StatusIcon = statusConfig.icon;
 
   return (
-    <section className="mx-auto max-w-[760px] px-3.5 sm:px-6 lg:px-8 py-6 sm:py-9 lg:py-11 space-y-5">
-      {/* Top navigation bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="mx-auto max-w-[760px] px-2 sm:px-6 lg:px-8 pt-1.5 pb-1.5 sm:py-6 lg:py-8 space-y-1.5 sm:space-y-4">
+      {/* Row 1: Compact navigation + title + currency flag */}
+      <div className="flex items-center justify-between gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={onGoToOrders}
-          className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3.5 py-2 text-xs font-semibold text-navy hover:border-cobalt hover:bg-cobalt-soft/50 transition-colors min-h-[40px]"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-surface px-2 sm:px-3.5 py-1 sm:py-2 text-xs font-semibold text-navy hover:border-cobalt hover:bg-cobalt-soft/50 transition-colors min-h-[30px] sm:min-h-[38px] shrink-0"
         >
-          <ArrowLeft className="h-4 w-4 shrink-0" strokeWidth={1.9} aria-hidden="true" />
-          <span>Mes commandes</span>
+          <ArrowLeft className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+          <span className="hidden min-[380px]:inline">Commandes</span>
         </button>
 
-        <span className="text-xs font-semibold text-ink-subtle tabular-nums break-all">
-          Commande <strong className="text-navy">{order.id}</strong>
-        </span>
-      </div>
-
-      {/* Main header card */}
-      <div className="rounded-2xl border border-line bg-surface p-5 sm:p-6 shadow-[0_4px_18px_rgba(11,30,120,0.06)] space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-line pb-4">
-          <div className="min-w-0 space-y-1.5">
-            <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-navy leading-tight">
-              Autorisation de paiement
-            </h1>
-            <p className="text-xs sm:text-sm text-ink-muted leading-relaxed">
-              Synchronisation automatique active — aucun SMS ne vous est envoyé pour payer.
-            </p>
-          </div>
-          <div className="inline-flex items-center gap-2 rounded-xl border border-line bg-paper px-3 py-2 shrink-0">
-            {order.currency === 'CDF' ? (
-              <FlagCdfIcon className="h-5 w-7 rounded-[2px] shrink-0" />
-            ) : (
-              <FlagUsdIcon className="h-5 w-7 rounded-[2px] shrink-0" />
-            )}
-            <span className="text-xs font-bold text-navy">{currencyLabel}</span>
-          </div>
+        <div className="min-w-0 text-center flex-1 leading-none">
+          <h1 className="font-editorial text-[14px] min-[380px]:text-base sm:text-2xl font-extrabold text-navy leading-tight truncate">
+            Autorisation de paiement
+          </h1>
+          <p className="text-[10px] sm:text-xs font-semibold text-ink-subtle tabular-nums truncate">
+            Réf. <strong className="text-navy">{order.id}</strong>
+          </p>
         </div>
 
-        {/* Real-time status banner */}
+        <div className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2 sm:px-3 py-1 shrink-0 min-h-[30px] sm:min-h-[38px]">
+          {order.currency === 'CDF' ? (
+            <FlagCdfIcon className="h-3.5 w-5 sm:h-4.5 sm:w-6.5 rounded-[2px] shrink-0" />
+          ) : (
+            <FlagUsdIcon className="h-3.5 w-5 sm:h-4.5 sm:w-6.5 rounded-[2px] shrink-0" />
+          )}
+          <span className="text-[10px] sm:text-xs font-bold text-navy">{currencyLabel}</span>
+        </div>
+      </div>
+
+      {/* Main compact payment card */}
+      <div className="rounded-2xl border border-line bg-surface p-2 sm:p-5 shadow-[0_4px_18px_rgba(11,30,120,0.06)] space-y-1.5 sm:space-y-3.5">
+        {/* Row 2: Real-time status banner */}
         <div
           role="status"
           aria-live="polite"
-          className={`flex items-start gap-3 rounded-xl border px-4 py-3.5 text-xs sm:text-sm leading-relaxed ${statusConfig.boxClass}`}
+          className={`flex items-start gap-1.5 sm:gap-2 rounded-xl border px-2 sm:px-3.5 py-1.5 sm:py-2.5 text-[10.5px] sm:text-xs leading-tight sm:leading-snug ${statusConfig.boxClass}`}
         >
-          <StatusIcon className="h-5 w-5 shrink-0 mt-0.5" strokeWidth={2} aria-hidden="true" />
+          <StatusIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 mt-0.5" strokeWidth={2.1} aria-hidden="true" />
           <div className="min-w-0">
-            <p className="font-bold">{statusConfig.label}</p>
-            <p className="mt-0.5">{statusConfig.message}</p>
+            <span className="font-bold mr-1">{statusConfig.label}.</span>
+            <span>{statusConfig.message}</span>
           </div>
         </div>
 
-        {/* 20-minute countdown (only while pending) */}
-        {effectiveStatus === 'pending_payment' && (
-          <div className="rounded-2xl border border-cobalt-border bg-cobalt-soft/55 px-4 py-5 text-center space-y-1.5">
-            <div className="inline-flex items-center justify-center gap-2.5 text-navy">
-              <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-surface text-indigo-cta shadow-xs">
-                <Clock className="h-5 w-5" aria-hidden="true" />
-              </span>
-              <span className="font-editorial text-4xl sm:text-[42px] font-extrabold tracking-tight text-navy tabular-nums">
-                {formatRemainingTime(remainingMs)}
-              </span>
-            </div>
-            <p className="text-xs font-medium text-ink-muted tabular-nums">
-              Délai de validité : {config.paymentWindowMinutes} minutes
-              {expiresAtClock ? ` (expiration à ${expiresAtClock}, heure de Lubumbashi)` : ''}
-            </p>
-          </div>
-        )}
-
-        {/* Explicit payment authorization message */}
-        {effectiveStatus === 'pending_payment' && (
-          <div className="rounded-xl border border-success-border bg-success-soft/70 p-4 text-xs sm:text-sm text-navy leading-relaxed flex items-start gap-3">
-            <ShieldCheck className="h-5 w-5 shrink-0 text-success mt-0.5" aria-hidden="true" />
-            <p>
-              Votre demande de paiement est enregistrée. Vous pouvez maintenant envoyer exactement{' '}
-              <strong className="tabular-nums">{formattedAmount}</strong> ({currencyLabel}) au
-              numéro <strong className="tabular-nums">{order.beneficiaryPhone}</strong>, au nom de{' '}
-              <strong>{order.beneficiaryName}</strong>. Effectuez le paiement dans les{' '}
-              {config.paymentWindowMinutes} minutes. Votre commande sera confirmée après
-              vérification de la transaction.
-            </p>
-          </div>
-        )}
-
-        {/* Amount & beneficiary details */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
-          <div className="rounded-xl border border-line bg-paper p-4 space-y-1">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
-              Montant exact à payer
-            </p>
-            <p className="font-editorial text-2xl sm:text-3xl font-extrabold text-cobalt tabular-nums break-words">
-              {formattedAmount}
-            </p>
-            <p className="text-xs font-medium text-ink-muted">Devise : {currencyLabel}</p>
-          </div>
-
-          <div className="rounded-xl border border-line bg-paper p-4 space-y-2">
-            <div className="space-y-0.5">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-subtle">
-                Bénéficiaire Mobile Money
+        {/* Row 3 (PRIORITY — ALWAYS ABOVE COUNTDOWN): Exact Amount + Beneficiary & Copy button */}
+        <div className="grid grid-cols-[minmax(0,0.88fr)_minmax(0,1.12fr)] sm:grid-cols-2 gap-1.5 sm:gap-3">
+          {/* Amount & Currency Card */}
+          <div className="rounded-xl border border-line bg-paper p-2 sm:p-4 flex flex-col justify-between min-w-0">
+            <div>
+              <p className="text-[9.5px] sm:text-[11px] font-bold uppercase tracking-wide text-ink-subtle leading-tight">
+                Montant exact
               </p>
-              <p className="text-base font-bold text-navy break-words">
+              <p className="mt-0.5 font-editorial text-[19px] min-[380px]:text-[22px] sm:text-3xl font-extrabold text-cobalt tabular-nums leading-none break-words">
+                {formattedAmount}
+              </p>
+              <p className="mt-0.5 text-[10.5px] sm:text-xs font-semibold text-navy">
+                Devise : {currencyLabel}
+              </p>
+            </div>
+            <div className="mt-1.5 pt-1 border-t border-line/80 text-[10px] sm:text-xs text-ink-muted min-w-0">
+              <div className="flex items-center gap-1 truncate tabular-nums">
+                <Smartphone className="h-3 w-3 shrink-0 text-ink-subtle" aria-hidden="true" />
+                <span className="truncate font-semibold text-navy">{order.payerPhone}</span>
+              </div>
+              {order.currency === 'USD' && order.payerName && (
+                <p className="truncate font-medium text-ink" title={order.payerName}>
+                  {order.payerName}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Beneficiary & Copy Button Card */}
+          <div className="rounded-xl border border-cobalt-border bg-cobalt-soft/45 p-2 sm:p-4 flex flex-col justify-between min-w-0 gap-1">
+            <div className="min-w-0">
+              <p className="text-[9.5px] sm:text-[11px] font-bold uppercase tracking-wide text-ink-subtle leading-tight truncate">
+                Airtel Money
+              </p>
+              <p className="text-[12px] sm:text-base font-bold text-navy leading-tight truncate">
                 {order.beneficiaryName}
               </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <span className="font-editorial text-xl font-extrabold text-navy tabular-nums">
+              <p className="font-editorial text-[17px] min-[380px]:text-[19px] sm:text-2xl font-extrabold text-navy tabular-nums leading-tight tracking-tight">
                 {order.beneficiaryPhone}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyBeneficiary()}
+              className={`w-full inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10.5px] sm:text-xs font-semibold transition-all duration-150 active:scale-[0.96] min-h-[32px] sm:min-h-[38px] shadow-xs whitespace-nowrap ${
+                copiedPhone
+                  ? 'bg-success text-white'
+                  : 'bg-indigo-cta text-white hover:bg-indigo-cta-hover'
+              }`}
+            >
+              {copiedPhone ? (
+                <>
+                  <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} aria-hidden="true" />
+                  <span>Copié !</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                  <span>Copier le numéro</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Row 4: Compact 20-minute countdown (strictly below beneficiary & copy button) */}
+        {effectiveStatus === 'pending_payment' && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-cobalt-border bg-cobalt-soft/65 px-2.5 sm:px-3 py-1.5 sm:py-2.5">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <span className="inline-flex h-6 w-6 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-full bg-surface text-indigo-cta shadow-xs">
+                <Clock className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
               </span>
-              <button
-                type="button"
-                onClick={() => void handleCopyBeneficiary()}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-[0.96] min-h-[38px] ${
-                  copiedPhone
-                    ? 'bg-success text-white'
-                    : 'bg-indigo-cta text-white hover:bg-indigo-cta-hover'
-                }`}
-              >
-                {copiedPhone ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} aria-hidden="true" />
-                    <span>Copié</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
-                    <span>Copier le numéro</span>
-                  </>
+              <div className="min-w-0 leading-tight">
+                <p className="text-[10px] sm:text-[11px] font-semibold text-ink-muted">
+                  Valable {config.paymentWindowMinutes} min
+                </p>
+                {expiresAtClock && (
+                  <p className="text-[9.5px] sm:text-[11px] text-ink-subtle tabular-nums truncate">
+                    Exp. {expiresAtClock} (Lubumbashi)
+                  </p>
                 )}
-              </button>
+              </div>
             </div>
-          </div>
-        </div>
-
-        {/* Declared payer summary */}
-        <div className="rounded-xl border border-line bg-surface p-4 space-y-2 text-xs sm:text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <span className="text-ink-muted inline-flex items-center gap-1.5">
-              <Smartphone className="h-4 w-4 text-ink-subtle shrink-0" aria-hidden="true" />
-              <span>Numéro Mobile Money déclaré</span>
+            <span className="font-editorial text-[21px] min-[380px]:text-[24px] sm:text-3xl font-extrabold tracking-tight text-navy tabular-nums shrink-0 leading-none">
+              {formatRemainingTime(remainingMs)}
             </span>
-            <strong className="text-navy tabular-nums">{order.payerPhone}</strong>
           </div>
-          {order.currency === 'USD' && order.payerName && (
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line pt-2">
-              <span className="text-ink-muted">Titulaire déclaré (USD)</span>
-              <strong className="text-navy break-words">{order.payerName}</strong>
-            </div>
-          )}
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line pt-2">
-            <span className="text-ink-muted">Statut de la commande</span>
-            <strong className="text-navy">{statusConfig.label}</strong>
-          </div>
-        </div>
+        )}
 
-        {/* Ordered books + direct PDF download when confirmed */}
-        <div className="space-y-2.5 pt-1">
-          <h2 className="text-xs font-bold uppercase tracking-wide text-ink-subtle">
-            Livre(s) inclus dans cette commande
-          </h2>
-          <ul className="space-y-2">
-            {order.items.map((item) => (
-              <li
-                key={`${order.id}-${item.bookId}`}
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl bg-paper px-3.5 py-3 text-sm"
-              >
-                <div className="min-w-0 break-words">
-                  <span className="font-bold text-navy">{item.title}</span>
-                  <span className="text-xs text-ink-muted"> · {item.author} (PDF)</span>
-                </div>
-                {isUnlocked ? (
-                  <button
-                    type="button"
-                    disabled={busyBookId === item.bookId}
-                    onClick={() => void handleDownloadPdf(item.bookId, item.title)}
-                    className="inline-flex w-full sm:w-auto cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-cta px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.97] transition-all duration-150 whitespace-nowrap min-h-[40px]"
-                  >
-                    <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>
-                      {busyBookId === item.bookId ? 'Préparation…' : 'Télécharger PDF'}
-                    </span>
-                  </button>
-                ) : (
-                  <span className="text-xs font-semibold text-ink-muted tabular-nums shrink-0">
-                    {formatMoney(item.unitPrice, order.currency)}
-                  </span>
+        {/* Row 5: Compact tabbed panel (keeps Instructions & Book/PDF Download accessible without scrolling) */}
+        <div className="rounded-xl border border-line bg-paper/70 overflow-hidden">
+          <div className="grid grid-cols-2 border-b border-line bg-paper p-0.5 sm:p-1 gap-0.5 sm:gap-1">
+            <button
+              type="button"
+              onClick={() => setDetailTab('instructions')}
+              className={`cursor-pointer rounded-lg py-1 text-[10.5px] sm:text-xs font-bold transition-colors min-h-[28px] sm:min-h-[36px] ${
+                detailTab === 'instructions'
+                  ? 'bg-navy text-white shadow-xs'
+                  : 'text-ink-muted hover:text-navy'
+              }`}
+            >
+              Instructions
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetailTab('details')}
+              className={`cursor-pointer rounded-lg py-1 text-[10.5px] sm:text-xs font-bold transition-colors min-h-[28px] sm:min-h-[36px] ${
+                detailTab === 'details'
+                  ? 'bg-navy text-white shadow-xs'
+                  : 'text-ink-muted hover:text-navy'
+              }`}
+            >
+              {isUnlocked ? 'Télécharger PDF' : `Commande (${order.items.length})`}
+            </button>
+          </div>
+
+          <div className="p-2 sm:p-4 bg-surface">
+            {detailTab === 'instructions' ? (
+              <div className="space-y-1.5 sm:space-y-3">
+                {activeGuide && (
+                  <>
+                    <div className="grid grid-cols-3 gap-1 sm:gap-1.5">
+                      {config.ussdGuides.map((guide) => {
+                        const active = guide.operator === activeGuide.operator;
+                        return (
+                          <button
+                            key={guide.operator}
+                            type="button"
+                            onClick={() => setSelectedOperator(guide.operator)}
+                            className={`cursor-pointer rounded-lg px-1.5 py-1 text-[10.5px] sm:text-xs font-semibold transition-colors min-h-[28px] sm:min-h-[36px] truncate ${
+                              active
+                                ? 'bg-cobalt text-white shadow-xs'
+                                : 'border border-line bg-paper text-ink-muted hover:text-navy hover:border-line-strong'
+                            }`}
+                          >
+                            <span className="sm:hidden">{shortOperatorLabel(guide.operator)}</span>
+                            <span className="hidden sm:inline">{guide.operator}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <ol className="space-y-0.5 sm:space-y-1 text-[10.5px] sm:text-[13px] text-ink list-decimal list-inside leading-[1.28] sm:leading-[1.4] rounded-lg border border-cobalt-border/80 bg-cobalt-soft/45 px-2 py-1.5 sm:p-3">
+                      {activeGuide.steps.map((step) => (
+                        <li key={step}>{step}</li>
+                      ))}
+                    </ol>
+                  </>
                 )}
-              </li>
-            ))}
-          </ul>
+
+                <p className="hidden min-[380px]:flex text-[10px] sm:text-[11px] text-ink-subtle leading-tight items-start gap-1">
+                  <ShieldCheck className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0 text-success mt-0.5" aria-hidden="true" />
+                  <span>
+                    Confirmation automatique dans l&apos;application dès vérification du transfert.
+                  </span>
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2 sm:space-y-3">
+                <ul className="space-y-1.5">
+                  {order.items.map((item) => (
+                    <li
+                      key={`${order.id}-${item.bookId}`}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-paper px-2.5 py-2 text-xs sm:text-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-navy truncate">{item.title}</p>
+                        <p className="text-[10px] sm:text-xs text-ink-muted truncate">
+                          {item.author} · PDF
+                        </p>
+                      </div>
+                      {isUnlocked ? (
+                        <button
+                          type="button"
+                          disabled={busyBookId === item.bookId}
+                          onClick={() => void handleDownloadPdf(item.bookId, item.title)}
+                          className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-indigo-cta px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.97] transition-all duration-150 whitespace-nowrap min-h-[34px] shrink-0"
+                        >
+                          <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {busyBookId === item.bookId ? 'Préparation…' : 'Télécharger PDF'}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] sm:text-xs font-bold text-ink-muted tabular-nums shrink-0">
+                          {formatMoney(item.unitPrice, order.currency)}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+
+                {effectiveStatus === 'pending_payment' && (
+                  <p className="text-[10px] sm:text-xs text-navy leading-snug rounded-lg border border-success-border bg-success-soft/60 px-2.5 py-2">
+                    Votre demande de paiement est enregistrée. Vous pouvez maintenant envoyer
+                    exactement <strong className="tabular-nums">{formattedAmount}</strong> (
+                    {currencyLabel}) au numéro{' '}
+                    <strong className="tabular-nums">{order.beneficiaryPhone}</strong>, au nom de{' '}
+                    <strong>{order.beneficiaryName}</strong>. Effectuez le paiement dans les{' '}
+                    {config.paymentWindowMinutes} minutes.
+                  </p>
+                )}
+
+                <div className="hidden sm:flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted border-t border-line pt-2">
+                  <span>
+                    Numéro déclaré : <strong className="text-navy tabular-nums">{order.payerPhone}</strong>
+                    {order.currency === 'USD' && order.payerName ? ` · ${order.payerName}` : ''}
+                  </span>
+                  <span>
+                    Statut : <strong className="text-navy">{statusConfig.label}</strong>
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Operator-adapted payment instructions (shown while waiting for payment) */}
-      {effectiveStatus === 'pending_payment' && activeGuide && (
-        <div className="rounded-2xl border border-line bg-surface p-5 sm:p-6 shadow-[0_2px_10px_rgba(11,30,120,0.05)] space-y-4">
-          <div className="space-y-1">
-            <h2 className="font-editorial text-xl sm:text-2xl font-bold text-navy">
-              Instructions par opérateur
-            </h2>
-            <p className="text-xs text-ink-muted leading-relaxed">
-              Sélectionnez votre opérateur réel (en raison de la portabilité des numéros, le préfixe
-              est indicatif).
-            </p>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {config.ussdGuides.map((guide) => {
-              const active = guide.operator === activeGuide.operator;
-              return (
-                <button
-                  key={guide.operator}
-                  type="button"
-                  onClick={() => setSelectedOperator(guide.operator)}
-                  className={`cursor-pointer rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors min-h-[40px] ${
-                    active
-                      ? 'bg-navy text-white shadow-xs'
-                      : 'border border-line bg-paper text-ink-muted hover:text-navy hover:border-line-strong'
-                  }`}
-                >
-                  {guide.operator}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="rounded-xl border border-cobalt-border bg-cobalt-soft/65 p-4 space-y-2">
-            <p className="text-xs font-bold text-navy">{activeGuide.operator}</p>
-            <ol className="space-y-1.5 text-xs sm:text-[13px] text-ink list-decimal list-inside leading-relaxed">
-              {activeGuide.steps.map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ol>
-          </div>
-
-          <p className="text-[11px] text-ink-subtle leading-relaxed">
-            La confirmation sera affichée automatiquement ici et dans « Mes commandes » dès que
-            votre transaction aura été vérifiée par Librairie Kœur.
-          </p>
-        </div>
-      )}
-
-      {/* Footer actions */}
-      <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3">
+      {/* Desktop footer actions (mobile uses permanent compact bottom nav + top back button) */}
+      <div className="hidden md:flex gap-3">
         <button
           type="button"
           onClick={onGoToOrders}
-          className="flex-1 cursor-pointer rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.98] transition-all duration-150 shadow-sm min-h-[46px]"
+          className="flex-1 cursor-pointer rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-cta-hover active:scale-[0.98] transition-all duration-150 shadow-sm min-h-[44px]"
         >
           Suivre dans « Mes commandes »
         </button>
         <button
           type="button"
           onClick={onGoToStore}
-          className="cursor-pointer rounded-xl border border-line bg-surface px-5 py-3 text-sm font-semibold text-navy hover:border-line-strong active:scale-[0.98] transition-all duration-150 min-h-[46px]"
+          className="cursor-pointer rounded-xl border border-line bg-surface px-5 py-3 text-sm font-semibold text-navy hover:border-line-strong active:scale-[0.98] transition-all duration-150 min-h-[44px]"
         >
           Retour au catalogue
         </button>

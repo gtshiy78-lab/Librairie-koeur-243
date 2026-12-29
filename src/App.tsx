@@ -25,6 +25,7 @@ import {
   LayoutGrid,
   Plus,
   Search,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Sun,
@@ -1047,7 +1048,7 @@ export default function App() {
         onSignOut={() => void handleSignOut()}
       />
 
-      <main className="flex-1 pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
+      <main className="flex-1 min-h-0 pb-[calc(3.25rem+env(safe-area-inset-bottom))] md:pb-0">
         {activePage === 'payment' && fbUser && livePaymentOrder && (
           <PaymentAuthorizationScreen
             order={livePaymentOrder}
@@ -1099,96 +1100,83 @@ export default function App() {
 
         {activePage === 'store' && (
           <>
-            {/* Hero Banner — Screen 1 reference alignment */}
-            <section className="mx-auto max-w-[1280px] px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-6 lg:pt-8">
-              <div className="relative overflow-hidden rounded-2xl border border-line bg-navy shadow-[0_8px_28px_rgba(11,30,120,0.14)]">
+            {/* ============ MOBILE ZERO-SCROLL VIEW (< md) ============ */}
+            <div className="md:hidden px-2.5 pt-2 pb-2 space-y-2">
+              {/* Compact Navy Hero Strip (~86px) */}
+              <div className="relative overflow-hidden rounded-2xl border border-line bg-navy shadow-[0_6px_18px_rgba(11,30,120,0.14)]">
                 <img
                   src={heroLibrairieImg}
                   alt="Librairie Kœur — livres numériques et littérature francophone"
                   referrerPolicy="no-referrer"
-                  className="absolute inset-0 h-full w-full object-cover object-center opacity-60"
+                  className="absolute inset-0 h-full w-full object-cover object-center opacity-50"
                 />
                 <div
                   aria-hidden="true"
-                  className="absolute inset-0 bg-gradient-to-r from-[#07134e]/95 via-[#0b1e78]/82 to-[#0b1e78]/35"
+                  className="absolute inset-0 bg-gradient-to-r from-[#07134e]/95 via-[#0b1e78]/85 to-[#0b1e78]/50"
                 />
-                <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 items-center gap-5 lg:gap-8 px-4 py-6 sm:px-8 sm:py-10 lg:px-10 lg:py-12">
-                  <div className="lg:col-span-7 text-white min-w-0">
-                    <p className="font-tagline italic text-base sm:text-lg lg:text-xl text-[#fde047] tracking-wide">
+                <div className="relative z-10 flex items-center justify-between gap-2 px-3 py-2.5">
+                  <div className="min-w-0 text-white">
+                    <p className="font-tagline italic text-[13px] text-[#fde047] leading-none">
                       Lire · Apprendre · Réussir
                     </p>
-                    <h1 className="mt-2 font-editorial text-[clamp(1.65rem,4.5vw,3.15rem)] font-extrabold leading-[1.08] tracking-[-0.02em] text-white balance-text">
+                    <h1 className="mt-1 font-editorial text-[19px] min-[380px]:text-[21px] font-extrabold leading-[1.08] tracking-[-0.02em] text-white truncate">
                       Découvrez notre collection
                     </h1>
-                    <p className="mt-2.5 sm:mt-3 max-w-[48ch] text-[13px] sm:text-[15px] leading-[1.6] text-white/90">
-                      Livres numériques PDF en République démocratique du Congo. Payez par Mobile
-                      Money en CDF ou USD avec autorisation directe dans l&apos;application et
-                      téléchargement sécurisé après vérification.
+                    <p className="mt-0.5 text-[11px] text-white/85 leading-tight truncate">
+                      PDF sécurisés · Mobile Money CDF ou USD
                     </p>
-                    <div className="mt-5 sm:mt-6 flex flex-wrap items-center gap-2.5 sm:gap-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          document
-                            .getElementById('catalogue-section')
-                            ?.scrollIntoView({ behavior: 'smooth' })
-                        }
-                        className="inline-flex w-full sm:w-auto cursor-pointer items-center justify-center gap-2 rounded-xl bg-indigo-cta px-4 sm:px-5 py-3 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-cta-hover active:scale-[0.97] min-h-[44px] shadow-md border border-white/15"
-                      >
-                        <span>Explorer le catalogue</span>
-                        <ArrowRight className="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCartOpen(true)}
-                        className={`inline-flex flex-1 sm:flex-initial cursor-pointer items-center justify-center gap-2 rounded-xl bg-white/15 backdrop-blur-xs border border-white/30 px-4 py-3 text-sm font-semibold text-white transition-all duration-150 hover:bg-white/25 active:scale-[0.97] whitespace-nowrap min-h-[44px] ${
-                          cartPulse ? 'animate-cart-bump' : ''
-                        }`}
-                      >
-                        <ShoppingBag className="h-4 w-4 shrink-0" strokeWidth={1.9} aria-hidden="true" />
-                        <span>Panier ({cartCount})</span>
-                      </button>
-                      <PWAInstallButton />
-                    </div>
                   </div>
-
-                  {/* Right reassurance card echoing mockup header card */}
-                  <div className="lg:col-span-5 lg:justify-self-end w-full lg:max-w-[340px]">
-                    <div className="rounded-2xl bg-[#271570]/90 backdrop-blur-xs border border-white/20 p-4 sm:p-5 text-white shadow-lg">
-                      <p className="text-[11px] sm:text-xs font-bold tracking-wide text-[#fde047] uppercase mb-3">
-                        Votre librairie numérique en RDC
-                      </p>
-                      <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5 text-xs sm:text-[13px] font-medium text-white/95">
-                        <li className="flex items-center gap-2.5">
-                          <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
-                          <span>Paiement Mobile Money (CDF &amp; USD)</span>
-                        </li>
-                        <li className="flex items-center gap-2.5">
-                          <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
-                          <span>Autorisation directe dans l&apos;application</span>
-                        </li>
-                        <li className="flex items-center gap-2.5">
-                          <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
-                          <span>Téléchargement PDF protégé</span>
-                        </li>
-                        <li className="flex items-center gap-2.5">
-                          <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
-                          <span>Rapports quotidiens automatiques</span>
-                        </li>
-                      </ul>
-                    </div>
+                  <div className="shrink-0">
+                    <PWAInstallButton />
                   </div>
                 </div>
               </div>
-            </section>
 
-            {/* Category Icon Strip */}
-            <section
-              aria-label="Catégories du catalogue"
-              className="mx-auto max-w-[1280px] px-3.5 sm:px-6 lg:px-8 pt-5 sm:pt-6"
-            >
-              <div className="flex gap-2 sm:gap-2.5 overflow-x-auto pb-2 -mx-3.5 px-3.5 sm:mx-0 sm:px-0">
-                {([...CATEGORIES, 'Favoris'] as ActiveFilter[]).map((cat) => {
+              {/* Compact Search + Sort row */}
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle"
+                    strokeWidth={1.9}
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Rechercher un livre..."
+                    className="w-full rounded-xl border border-line bg-surface pl-8 pr-7 py-1.5 text-base sm:text-xs text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none min-h-[38px] shadow-xs"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label="Effacer la recherche"
+                      onClick={() => setSearchQuery('')}
+                      className="cursor-pointer absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-full text-ink-subtle hover:text-navy"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                <select
+                  aria-label="Trier le catalogue"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortOption)}
+                  className="w-[102px] shrink-0 cursor-pointer rounded-xl border border-line bg-surface px-2 py-1.5 text-[11px] font-semibold text-navy focus:border-cobalt focus:outline-none min-h-[38px] shadow-xs"
+                >
+                  <option value="selection">Sélection</option>
+                  <option value="price_asc">Prix +</option>
+                  <option value="price_desc">Prix -</option>
+                  <option value="newest">Récents</option>
+                </select>
+              </div>
+
+              {/* Compact Category Pills (32px height) */}
+              <div
+                aria-label="Catégories"
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-2.5 px-2.5"
+              >
+                {(['Tout', 'Spiritualité', 'Favoris'] as ActiveFilter[]).map((cat) => {
                   const Icon = getCategoryIcon(cat);
                   const active = activeFilter === cat;
                   const label = cat === 'Favoris' ? `Favoris (${favorites.length})` : cat;
@@ -1196,159 +1184,437 @@ export default function App() {
                     <button
                       key={cat}
                       type="button"
-                      onClick={() => {
-                        setActiveFilter(cat);
-                        document
-                          .getElementById('catalogue-section')
-                          ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                      }}
-                      className={`group shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1.5 rounded-xl border px-2.5 sm:px-3.5 py-2 sm:py-2.5 min-w-[82px] sm:min-w-[92px] min-h-[68px] transition-colors active:scale-[0.97] ${
+                      onClick={() => setActiveFilter(cat)}
+                      className={`inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors min-h-[30px] whitespace-nowrap ${
                         active
-                          ? 'border-navy bg-navy text-white shadow-sm'
-                          : 'border-line bg-surface text-navy hover:border-cobalt-border hover:bg-cobalt-soft/60'
+                          ? 'border-navy bg-navy text-white shadow-xs'
+                          : 'border-line bg-surface text-navy hover:border-cobalt-border'
                       }`}
                     >
-                      <span
-                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                          active
-                            ? 'bg-white/15 text-white'
-                            : 'bg-cobalt-soft text-cobalt group-hover:bg-cobalt group-hover:text-white'
-                        }`}
-                      >
-                        <Icon
-                          className="h-4 w-4"
-                          strokeWidth={1.9}
-                          fill={cat === 'Favoris' && active ? 'currentColor' : 'none'}
-                          aria-hidden="true"
-                        />
-                      </span>
-                      <span className="text-[11px] font-semibold leading-tight whitespace-nowrap">
-                        {label}
-                      </span>
+                      <Icon
+                        className="h-3.5 w-3.5 shrink-0"
+                        strokeWidth={1.9}
+                        fill={cat === 'Favoris' && active ? 'currentColor' : 'none'}
+                        aria-hidden="true"
+                      />
+                      <span>{label}</span>
                     </button>
                   );
                 })}
+                <span className="ml-auto shrink-0 text-[10px] font-semibold text-ink-subtle tabular-nums pl-1">
+                  {filteredBooks.length} livre(s)
+                </span>
               </div>
-            </section>
 
-            {/* Catalog Section */}
-            <section
-              id="catalogue-section"
-              className="mx-auto max-w-[1280px] px-3.5 sm:px-6 lg:px-8 py-7 sm:py-10 lg:py-12 scroll-mt-16"
-            >
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-4 pb-5 border-b border-line">
-                <div className="min-w-0">
-                  <h2 className="font-editorial text-2xl sm:text-3xl font-bold text-navy leading-tight">
-                    Catalogue numérique PDF
-                  </h2>
-                  <p className="mt-0.5 text-xs sm:text-sm text-ink-muted tabular-nums">
-                    {filteredBooks.length} ouvrage(s) · Prix affichés en CDF puis en USD
+              {/* Compact Horizontal Book Card(s) — immediately actionable without scroll */}
+              {filteredBooks.length === 0 ? (
+                <div className="rounded-2xl border border-line bg-surface px-4 py-6 text-center shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
+                  <p className="font-editorial text-lg font-bold text-navy">
+                    Aucun résultat trouvé
                   </p>
-                </div>
-
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full md:w-auto">
-                  <div className="relative w-full sm:flex-1 md:flex-initial md:w-[250px] lg:w-[280px]">
-                    <Search
-                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle"
-                      strokeWidth={1.85}
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Rechercher un livre, auteur..."
-                      className="w-full rounded-xl border border-line bg-surface pl-9 pr-9 py-2.5 text-base sm:text-sm text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none min-h-[44px] shadow-xs"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        aria-label="Effacer la recherche"
-                        onClick={() => setSearchQuery('')}
-                        className="cursor-pointer absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-full text-ink-subtle hover:text-navy"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-
-                  <select
-                    aria-label="Trier le catalogue"
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value as SortOption)}
-                    className="w-full sm:w-auto cursor-pointer rounded-xl border border-line bg-surface px-3.5 py-2.5 text-base sm:text-sm font-medium text-navy focus:border-cobalt focus:outline-none min-h-[44px] shadow-xs"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveFilter('Tout');
+                      setSearchQuery('');
+                      setSortBy('selection');
+                    }}
+                    className="mt-2.5 cursor-pointer rounded-xl bg-cobalt px-4 py-2 text-xs font-semibold text-white hover:bg-cobalt-hover min-h-[36px]"
                   >
-                    <option value="selection">Trier : Sélection</option>
-                    <option value="price_asc">Prix croissant</option>
-                    <option value="price_desc">Prix décroissant</option>
-                    <option value="newest">Plus récents</option>
-                  </select>
+                    Réinitialiser les filtres
+                  </button>
                 </div>
-              </div>
-
-              {isFiltered ? (
-                filteredBooks.length === 0 ? (
-                  <div className="mt-8 rounded-2xl border border-line bg-surface px-5 sm:px-6 py-12 sm:py-16 text-center shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
-                    <p className="font-editorial text-xl sm:text-2xl font-bold text-navy">
-                      Aucun résultat trouvé
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveFilter('Tout');
-                        setSearchQuery('');
-                        setSortBy('selection');
-                      }}
-                      className="mt-4 cursor-pointer rounded-xl bg-cobalt px-5 py-2.5 text-sm font-semibold text-white hover:bg-cobalt-hover min-h-[44px]"
-                    >
-                      Réinitialiser les filtres
-                    </button>
-                  </div>
-                ) : (
-                  <div className="mt-6 sm:mt-7 grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
-                    {filteredBooks.map((book) => renderBookCard(book))}
-                  </div>
-                )
               ) : (
-                <div className="space-y-10 sm:space-y-12">
-                  <div className="pt-6 sm:pt-7">
-                    <div className="mb-4 sm:mb-5 flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 sm:gap-4">
-                      <h3 className="font-editorial text-xl sm:text-2xl font-bold text-navy">
-                        Nos livres populaires
-                      </h3>
-                      <span className="text-xs font-medium text-ink-subtle">
-                        Éditions PDF officielles &amp; sélection
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
-                      {featuredBooks.map((book) => renderBookCard(book))}
-                    </div>
-                  </div>
-                  {catalogBooks.length > 0 && (
-                    <div className="border-t border-line pt-8 sm:pt-10">
-                      <div className="mb-4 sm:mb-5 flex flex-col sm:flex-row sm:items-baseline justify-between gap-1 sm:gap-4">
-                        <h3 className="font-editorial text-xl sm:text-2xl font-bold text-navy">
-                          Autres titres numériques
-                        </h3>
-                        <span className="text-xs font-medium text-ink-subtle">
-                          Romans, essais, poésie &amp; jeunesse
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 min-[480px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
-                        {catalogBooks.map((book) => renderBookCard(book, true))}
-                      </div>
-                    </div>
-                  )}
+                <div className="space-y-2">
+                  {filteredBooks.map((book) => {
+                    const isFav = favorites.includes(book.id);
+                    const isInCart = cart.some((item) => item.bookId === book.id);
+                    const justAdded = Boolean(addedFeedbackIds[book.id]);
+                    const usdApprox = convertCdfToUsd(book.priceCdf, config.usdToCdfRate);
+                    return (
+                      <article
+                        key={book.id}
+                        className="flex gap-2.5 rounded-2xl border border-line bg-surface p-2.5 shadow-[0_2px_10px_rgba(11,30,120,0.05)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBook(book)}
+                          className="w-[92px] min-[360px]:w-[104px] shrink-0 cursor-pointer rounded-lg focus-visible:outline-2"
+                        >
+                          <BookCover book={book} />
+                        </button>
+
+                        <div className="flex flex-1 min-w-0 flex-col justify-between">
+                          <div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[10px] font-semibold text-cobalt truncate">
+                                {book.category} · {book.pages} p.
+                              </span>
+                              <button
+                                type="button"
+                                aria-label={
+                                  isFav
+                                    ? `Retirer ${book.title} des favoris`
+                                    : `Ajouter ${book.title} aux favoris`
+                                }
+                                onClick={() => handleToggleFavorite(book.id)}
+                                className={`cursor-pointer inline-flex h-7 w-7 -mr-1 items-center justify-center rounded-full shrink-0 transition-colors ${
+                                  isFav
+                                    ? 'text-indigo-cta bg-cobalt-soft'
+                                    : 'text-ink-subtle hover:text-navy hover:bg-paper'
+                                }`}
+                              >
+                                <Heart
+                                  className="h-3.5 w-3.5"
+                                  strokeWidth={1.9}
+                                  fill={isFav ? 'currentColor' : 'none'}
+                                />
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setSelectedBook(book)}
+                              className="cursor-pointer text-left font-editorial text-[17px] min-[380px]:text-[19px] font-extrabold leading-[1.12] text-navy line-clamp-2 break-words"
+                            >
+                              {book.title}
+                            </button>
+                            <p className="mt-0.5 text-[11px] font-medium text-ink-muted truncate">
+                              {book.author}
+                            </p>
+                          </div>
+
+                          <div className="mt-2 space-y-1.5">
+                            <div className="flex flex-wrap items-baseline gap-x-1.5 tabular-nums border-t border-line/70 pt-1.5">
+                              <span className="text-[16px] font-extrabold text-navy leading-none">
+                                {formatMoney(book.priceCdf, 'CDF')}
+                              </span>
+                              <span className="text-[10px] font-medium text-ink-subtle">
+                                ≈ {formatMoney(usdApprox, 'USD')}
+                              </span>
+                            </div>
+
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleAddToCart(book)}
+                                className={`flex-1 inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-all duration-150 active:scale-[0.97] min-h-[36px] leading-none shadow-xs ${
+                                  justAdded
+                                    ? 'bg-success text-white animate-btn-pop'
+                                    : isInCart
+                                      ? 'border border-success-border bg-success-soft text-success'
+                                      : 'bg-cobalt text-white hover:bg-cobalt-hover'
+                                }`}
+                              >
+                                {justAdded ? (
+                                  <>
+                                    <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} aria-hidden="true" />
+                                    <span>Ajouté</span>
+                                  </>
+                                ) : isInCart ? (
+                                  <>
+                                    <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} aria-hidden="true" />
+                                    <span>Au panier</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} aria-hidden="true" />
+                                    <span>Ajouter</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedBook(book)}
+                                className="cursor-pointer rounded-lg border border-line bg-paper px-2.5 py-2 text-[11px] font-semibold text-navy hover:border-cobalt-border active:scale-[0.97] transition-colors min-h-[36px] shrink-0"
+                              >
+                                Fiche
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               )}
-            </section>
+
+              {/* Compact 2x2 Reassurance Strip */}
+              <div className="rounded-xl border border-line bg-surface px-2.5 py-2 shadow-[0_2px_8px_rgba(11,30,120,0.03)]">
+                <ul className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[10px] min-[380px]:text-[11px] font-medium text-ink-muted">
+                  <li className="flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" aria-hidden="true" />
+                    <span className="truncate">CDF &amp; USD Mobile</span>
+                  </li>
+                  <li className="flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" aria-hidden="true" />
+                    <span className="truncate">Autorisation intégrée</span>
+                  </li>
+                  <li className="flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" aria-hidden="true" />
+                    <span className="truncate">PDF nominatif protégé</span>
+                  </li>
+                  <li className="flex items-center gap-1.5 min-w-0">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" aria-hidden="true" />
+                    <span className="truncate">Délai 20 min garanti</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+
+            {/* ============ DESKTOP / TABLET VIEW (md+) ============ */}
+            <div className="hidden md:block">
+              {/* Hero Banner — Screen 1 reference alignment */}
+              <section className="mx-auto max-w-[1280px] px-6 lg:px-8 pt-6 lg:pt-8">
+                <div className="relative overflow-hidden rounded-2xl border border-line bg-navy shadow-[0_8px_28px_rgba(11,30,120,0.14)]">
+                  <img
+                    src={heroLibrairieImg}
+                    alt="Librairie Kœur — livres numériques et littérature francophone"
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 h-full w-full object-cover object-center opacity-60"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-gradient-to-r from-[#07134e]/95 via-[#0b1e78]/82 to-[#0b1e78]/35"
+                  />
+                  <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 items-center gap-5 lg:gap-8 px-8 py-8 lg:px-10 lg:py-10">
+                    <div className="lg:col-span-7 text-white min-w-0">
+                      <p className="font-tagline italic text-lg lg:text-xl text-[#fde047] tracking-wide">
+                        Lire · Apprendre · Réussir
+                      </p>
+                      <h1 className="mt-2 font-editorial text-[clamp(1.85rem,4vw,3rem)] font-extrabold leading-[1.08] tracking-[-0.02em] text-white balance-text">
+                        Découvrez notre collection
+                      </h1>
+                      <p className="mt-2.5 max-w-[48ch] text-[15px] leading-[1.6] text-white/90">
+                        Livres numériques PDF en République démocratique du Congo. Payez par Mobile
+                        Money en CDF ou USD avec autorisation directe dans l&apos;application et
+                        téléchargement sécurisé après vérification.
+                      </p>
+                      <div className="mt-5 flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            document
+                              .getElementById('catalogue-section')
+                              ?.scrollIntoView({ behavior: 'smooth' })
+                          }
+                          className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-indigo-cta px-5 py-3 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-cta-hover active:scale-[0.97] min-h-[44px] shadow-md border border-white/15"
+                        >
+                          <span>Explorer le catalogue</span>
+                          <ArrowRight className="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCartOpen(true)}
+                          className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-white/15 backdrop-blur-xs border border-white/30 px-4 py-3 text-sm font-semibold text-white transition-all duration-150 hover:bg-white/25 active:scale-[0.97] whitespace-nowrap min-h-[44px] ${
+                            cartPulse ? 'animate-cart-bump' : ''
+                          }`}
+                        >
+                          <ShoppingBag className="h-4 w-4 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                          <span>Panier ({cartCount})</span>
+                        </button>
+                        <PWAInstallButton />
+                      </div>
+                    </div>
+
+                    {/* Right reassurance card echoing mockup header card */}
+                    <div className="lg:col-span-5 lg:justify-self-end w-full lg:max-w-[340px]">
+                      <div className="rounded-2xl bg-[#271570]/90 backdrop-blur-xs border border-white/20 p-5 text-white shadow-lg">
+                        <p className="text-xs font-bold tracking-wide text-[#fde047] uppercase mb-3">
+                          Votre librairie numérique en RDC
+                        </p>
+                        <ul className="grid grid-cols-2 lg:grid-cols-1 gap-2.5 text-[13px] font-medium text-white/95">
+                          <li className="flex items-center gap-2.5">
+                            <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
+                            <span>Paiement Mobile Money (CDF &amp; USD)</span>
+                          </li>
+                          <li className="flex items-center gap-2.5">
+                            <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
+                            <span>Autorisation directe dans l&apos;application</span>
+                          </li>
+                          <li className="flex items-center gap-2.5">
+                            <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
+                            <span>Téléchargement PDF protégé</span>
+                          </li>
+                          <li className="flex items-center gap-2.5">
+                            <CheckCircle2 className="h-4 w-4 text-[#86efac] shrink-0" aria-hidden="true" />
+                            <span>Rapports quotidiens automatiques</span>
+                          </li>
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Category Icon Strip */}
+              <section
+                aria-label="Catégories du catalogue"
+                className="mx-auto max-w-[1280px] px-6 lg:px-8 pt-6"
+              >
+                <div className="flex gap-2.5 overflow-x-auto pb-2">
+                  {([...CATEGORIES, 'Favoris'] as ActiveFilter[]).map((cat) => {
+                    const Icon = getCategoryIcon(cat);
+                    const active = activeFilter === cat;
+                    const label = cat === 'Favoris' ? `Favoris (${favorites.length})` : cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          setActiveFilter(cat);
+                          document
+                            .getElementById('catalogue-section')
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        }}
+                        className={`group shrink-0 cursor-pointer flex flex-col items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2.5 min-w-[92px] min-h-[68px] transition-colors active:scale-[0.97] ${
+                          active
+                            ? 'border-navy bg-navy text-white shadow-sm'
+                            : 'border-line bg-surface text-navy hover:border-cobalt-border hover:bg-cobalt-soft/60'
+                        }`}
+                      >
+                        <span
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                            active
+                              ? 'bg-white/15 text-white'
+                              : 'bg-cobalt-soft text-cobalt group-hover:bg-cobalt group-hover:text-white'
+                          }`}
+                        >
+                          <Icon
+                            className="h-4 w-4"
+                            strokeWidth={1.9}
+                            fill={cat === 'Favoris' && active ? 'currentColor' : 'none'}
+                            aria-hidden="true"
+                          />
+                        </span>
+                        <span className="text-[11px] font-semibold leading-tight whitespace-nowrap">
+                          {label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Catalog Section */}
+              <section
+                id="catalogue-section"
+                className="mx-auto max-w-[1280px] px-6 lg:px-8 py-8 lg:py-10 scroll-mt-16"
+              >
+                <div className="flex flex-row items-center justify-between gap-4 pb-5 border-b border-line">
+                  <div className="min-w-0">
+                    <h2 className="font-editorial text-2xl sm:text-3xl font-bold text-navy leading-tight">
+                      Catalogue numérique PDF
+                    </h2>
+                    <p className="mt-0.5 text-sm text-ink-muted tabular-nums">
+                      {filteredBooks.length} ouvrage(s) · Prix affichés en CDF puis en USD
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2.5">
+                    <div className="relative w-[250px] lg:w-[280px]">
+                      <Search
+                        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-subtle"
+                        strokeWidth={1.85}
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Rechercher un livre, auteur..."
+                        className="w-full rounded-xl border border-line bg-surface pl-9 pr-9 py-2.5 text-sm text-ink placeholder:text-ink-subtle focus:border-cobalt focus:outline-none min-h-[44px] shadow-xs"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          aria-label="Effacer la recherche"
+                          onClick={() => setSearchQuery('')}
+                          className="cursor-pointer absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-full text-ink-subtle hover:text-navy"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <select
+                      aria-label="Trier le catalogue"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as SortOption)}
+                      className="cursor-pointer rounded-xl border border-line bg-surface px-3.5 py-2.5 text-sm font-medium text-navy focus:border-cobalt focus:outline-none min-h-[44px] shadow-xs"
+                    >
+                      <option value="selection">Trier : Sélection</option>
+                      <option value="price_asc">Prix croissant</option>
+                      <option value="price_desc">Prix décroissant</option>
+                      <option value="newest">Plus récents</option>
+                    </select>
+                  </div>
+                </div>
+
+                {isFiltered ? (
+                  filteredBooks.length === 0 ? (
+                    <div className="mt-8 rounded-2xl border border-line bg-surface px-6 py-16 text-center shadow-[0_2px_8px_rgba(11,30,120,0.04)]">
+                      <p className="font-editorial text-2xl font-bold text-navy">
+                        Aucun résultat trouvé
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveFilter('Tout');
+                          setSearchQuery('');
+                          setSortBy('selection');
+                        }}
+                        className="mt-4 cursor-pointer rounded-xl bg-cobalt px-5 py-2.5 text-sm font-semibold text-white hover:bg-cobalt-hover min-h-[44px]"
+                      >
+                        Réinitialiser les filtres
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="mt-7 grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                      {filteredBooks.map((book) => renderBookCard(book))}
+                    </div>
+                  )
+                ) : (
+                  <div className="space-y-12">
+                    <div className="pt-7">
+                      <div className="mb-5 flex items-baseline justify-between gap-4">
+                        <h3 className="font-editorial text-2xl font-bold text-navy">
+                          Nos livres populaires
+                        </h3>
+                        <span className="text-xs font-medium text-ink-subtle">
+                          Éditions PDF officielles &amp; sélection
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                        {featuredBooks.map((book) => renderBookCard(book))}
+                      </div>
+                    </div>
+                    {catalogBooks.length > 0 && (
+                      <div className="border-t border-line pt-10">
+                        <div className="mb-5 flex items-baseline justify-between gap-4">
+                          <h3 className="font-editorial text-2xl font-bold text-navy">
+                            Autres titres numériques
+                          </h3>
+                          <span className="text-xs font-medium text-ink-subtle">
+                            Romans, essais, poésie &amp; jeunesse
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                          {catalogBooks.map((book) => renderBookCard(book, true))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            </div>
           </>
         )}
       </main>
 
-      <footer className="border-t border-line bg-surface">
+      <footer className="hidden md:block border-t border-line bg-surface">
         <div className="h-1 w-full bg-gradient-to-r from-navy via-indigo-cta to-cobalt" aria-hidden="true" />
-        <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-8 py-7 sm:py-9 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-9 flex flex-col md:flex-row md:items-center justify-between gap-5 sm:gap-6 text-xs text-ink-subtle">
+        <div className="mx-auto max-w-[1280px] px-6 lg:px-8 py-9 flex flex-row items-center justify-between gap-6 text-xs text-ink-subtle">
           <div className="flex items-start gap-3">
             <BrandMark className="h-8 w-8 sm:h-9 sm:w-9 shrink-0 mt-0.5" />
             <div className="min-w-0">
@@ -1398,15 +1664,17 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Compact mobile bottom navigation bar (56px + safe-area inset, 3 functional destinations) */}
+      {/* Compact mobile bottom navigation bar (52px + safe-area inset) */}
       <nav
         aria-label="Navigation rapide mobile"
-        className="md:hidden fixed inset-x-0 bottom-0 z-40 h-[calc(3.5rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] border-t border-line bg-surface/95 backdrop-blur-xs grid grid-cols-3 shadow-[0_-4px_14px_rgba(11,30,120,0.06)]"
+        className={`md:hidden fixed inset-x-0 bottom-0 z-40 h-[calc(3.25rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] border-t border-line bg-surface/95 backdrop-blur-xs shadow-[0_-4px_14px_rgba(11,30,120,0.06)] grid ${
+          isAdmin ? 'grid-cols-4' : 'grid-cols-3'
+        }`}
       >
         <button
           type="button"
           onClick={() => setActivePage('store')}
-          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.94] min-h-[52px] ${
+          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all duration-150 active:scale-[0.94] min-h-[48px] ${
             activePage === 'store' ? 'text-cobalt' : 'text-ink-subtle hover:text-navy'
           }`}
         >
@@ -1424,18 +1692,41 @@ export default function App() {
             }
             setActivePage('orders');
           }}
-          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-all duration-150 active:scale-[0.94] min-h-[52px] ${
-            activePage === 'orders' ? 'text-cobalt' : 'text-ink-subtle hover:text-navy'
+          className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all duration-150 active:scale-[0.94] min-h-[48px] ${
+            activePage === 'orders' || activePage === 'payment'
+              ? 'text-cobalt'
+              : 'text-ink-subtle hover:text-navy'
           }`}
         >
-          <ClipboardList className="h-4.5 w-4.5" strokeWidth={activePage === 'orders' ? 2.2 : 1.8} aria-hidden="true" />
+          <ClipboardList
+            className="h-4.5 w-4.5"
+            strokeWidth={activePage === 'orders' || activePage === 'payment' ? 2.2 : 1.8}
+            aria-hidden="true"
+          />
           <span>Commandes</span>
         </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setActivePage('admin')}
+            className={`cursor-pointer flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all duration-150 active:scale-[0.94] min-h-[48px] ${
+              activePage === 'admin' ? 'text-cobalt' : 'text-ink-subtle hover:text-navy'
+            }`}
+          >
+            <ShieldCheck
+              className="h-4.5 w-4.5"
+              strokeWidth={activePage === 'admin' ? 2.2 : 1.8}
+              aria-hidden="true"
+            />
+            <span>Admin</span>
+          </button>
+        )}
 
         <button
           type="button"
           onClick={() => setCartOpen(true)}
-          className="cursor-pointer relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold text-ink-subtle hover:text-navy transition-all duration-150 active:scale-[0.94] min-h-[52px]"
+          className="cursor-pointer relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-ink-subtle hover:text-navy transition-all duration-150 active:scale-[0.94] min-h-[48px]"
         >
           <span className="relative inline-flex">
             <ShoppingBag className="h-4.5 w-4.5" strokeWidth={1.8} aria-hidden="true" />

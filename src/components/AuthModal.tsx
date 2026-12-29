@@ -97,7 +97,7 @@ export function AuthModal({
       }}
     >
       <div
-        className="animate-modal-enter relative w-full max-w-[400px] rounded-2xl border border-line bg-surface p-6 sm:p-8 shadow-xl my-auto"
+        className="animate-modal-enter relative w-full max-w-[380px] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-2xl border border-line bg-surface p-5 sm:p-8 shadow-xl my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <button
