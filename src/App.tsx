@@ -731,6 +731,14 @@ export default function App() {
                 netRefundAmount: o.netRefundAmount,
                 codeValidated: Boolean(o.codeValidated),
                 ...(o.validationCodeHash ? { validationCodeHash: o.validationCodeHash } : {}),
+                ...(typeof o.createdAt === 'object' &&
+                o.createdAt !== null &&
+                'toDate' in o.createdAt &&
+                typeof (o.createdAt as { toDate: () => Date }).toDate === 'function'
+                  ? { createdAtIso: (o.createdAt as { toDate: () => Date }).toDate().toISOString() }
+                  : typeof o.createdAt === 'string'
+                    ? { createdAtIso: o.createdAt }
+                    : {}),
               })),
             }),
           });

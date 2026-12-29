@@ -52,8 +52,8 @@ export function verifySmsSender(
   return { status: 'unverified_sender', normalizedSender };
 }
 
-function parsePositiveNumber(raw: string): number | null {
-  const compact = raw.replace(/\s/g, '');
+export function parsePositiveNumber(raw: string): number | null {
+  const compact = String(raw ?? '').replace(/[\s\u00A0\u202F]/g, '');
   if (!compact) return null;
 
   // Handle thousand separators like "25,000" or "25.000" vs decimal "12,50" or "12.50"
@@ -62,12 +62,24 @@ function parsePositiveNumber(raw: string): number | null {
     normalized = compact.replace(/,/g, '');
   } else if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(compact)) {
     normalized = compact.replace(/\./g, '').replace(',', '.');
+  } else if (/^\d{1,3}(,\d{3})+,\d{1,2}$/.test(compact)) {
+    const lastComma = compact.lastIndexOf(',');
+    normalized = compact.slice(0, lastComma).replace(/,/g, '') + '.' + compact.slice(lastComma + 1);
   } else {
     normalized = compact.replace(',', '.');
   }
 
   const val = Number(normalized);
   return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+export function normalizeTransactionRef(raw: string): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toUpperCase();
 }
 
 /**
@@ -99,11 +111,12 @@ export function parseMobileMoneySms(rawSms: string): ParsedSmsPayment {
         ? 'generic'
         : 'unknown';
 
-  // Transaction ref (CI..., PP..., Ref..., ID..., Trans.ID...)
+  // Transaction ref (CI..., PP..., Ref..., ID..., Trans.ID..., TID..., Txn ID...)
   const refMatch =
-    cleaned.match(/\b((?:CI|PP)[0-9A-Za-z.\-_]{4,40})\b/i) ||
-    cleaned.match(/(?:Ref|ID|Transaction|Trans\.?\s*ID)\s*[:#]?\s*([0-9A-Za-z.\-_]{4,40})/i);
-  const transactionRef = refMatch ? refMatch[1].replace(/[^a-zA-Z0-9_-]/g, '_').toUpperCase() : null;
+    cleaned.match(/\b((?:CI|PP)[0-9A-Za-z.\-_]{4,40})(?![0-9A-Za-z])/i) ||
+    cleaned.match(/(?:Ref|ID|Transaction|Trans\.?\s*ID|Txn\.?\s*ID|TID)\s*[:#]?\s*([0-9A-Za-z.\-_]{4,40})/i);
+  const rawRefCandidate = refMatch ? refMatch[1].replace(/[.,;:!?]+$/g, '') : '';
+  const transactionRef = rawRefCandidate ? normalizeTransactionRef(rawRefCandidate) : null;
   if (!transactionRef) {
     parseIssues.push('Référence de transaction introuvable dans le SMS.');
   }
@@ -113,14 +126,14 @@ export function parseMobileMoneySms(rawSms: string): ParsedSmsPayment {
     parseIssues.push('Montant négatif détecté dans le SMS.');
   }
 
-  // Currency & amount (CDF / FC / USD / $)
+  // Currency & amount (CDF / FC / USD / $), including space-separated thousands with decimals (e.g. "1 000,50 CDF")
   let currency: 'USD' | 'CDF' | null = null;
   let amountReceived: number | null = null;
   const amountAfter = cleaned.match(
-    /(?<![A-Za-z0-9-])(\d{1,3}(?:[.,\s]\d{3})+|\d+(?:[.,]\d{1,2})?)\s*(CDF|FC|USD|\$)\b/i,
+    /(?<![A-Za-z0-9-])(\d{1,3}(?:[.,\s\u00A0\u202F]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(CDF|FC|USD|\$)\b/i,
   );
   const amountBefore = cleaned.match(
-    /\b(CDF|FC|USD|\$)\s*(\d{1,3}(?:[.,\s]\d{3})+|\d+(?:[.,]\d{1,2})?)(?![A-Za-z0-9])/i,
+    /\b(CDF|FC|USD|\$)\s*(\d{1,3}(?:[.,\s\u00A0\u202F]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?![A-Za-z0-9])/i,
   );
 
   if (amountAfter) {
@@ -140,25 +153,25 @@ export function parseMobileMoneySms(rawSms: string): ParsedSmsPayment {
     parseIssues.push('Montant positif valide introuvable dans le SMS.');
   }
 
-  // Phone number (optional — USD SMS often omit payer phone)
-  const phoneMatch = cleaned.match(/\b((?:\+?243|0)[89]\d{8})\b/);
+  // Phone number (optional — USD SMS often omit payer phone). Handles "+243..." properly without failing \b before "+".
+  const phoneMatch = cleaned.match(/(?:^|[^\dA-Za-z])((?:\+?243|0)[89]\d{8})\b/);
   const payerPhone = phoneMatch ? normalizeDrcPhone(phoneMatch[1]) : null;
 
   // Payer name extraction (supports "de NOM", "from NOM", "par NOM", phone-then-name, name-then-phone)
   let payerName = '';
   const fromMatch = cleaned.match(
-    /(?:\brecu de\b|\breçu de\b|\bde\b|\bfrom\b|\bpar\b)\s+([A-Za-zÀ-ÖØ-öø-ÿ' -]{2,80}?)(?=\s*(?:\.|,|;|:|\bRef\b|\bID\b|\bTransaction\b|\bTrans\.?\b|\ble\b|\bà\b|\bon\b|\bau\b|\bNouveau\b|\bsolde\b|\bbalance\b|\b0[89]\d{8}\b|\+?243\d{9}\b|$))/i,
+    /(?:\brecu de\b|\breçu de\b|\bde\b|\bfrom\b|\bpar\b)\s+([A-Za-zÀ-ÖØ-öø-ÿ' -]{2,80}?)(?=\s*(?:\.|,|;|:|\bRef\b|\bID\b|\bTID\b|\bTransaction\b|\bTrans\.?\b|\bTxn\.?\b|\ble\b|\bà\b|\bon\b|\bau\b|\bNouveau\b|\bsolde\b|\bbalance\b|\b0[89]\d{8}\b|\+?243\d{9}\b|$))/i,
   );
   if (fromMatch) {
     payerName = fromMatch[1]
-      .replace(/\b(?:\+?243|0)[89]\d{8}\b/g, '')
+      .replace(/\+?243[89]\d{8}\b|\b0[89]\d{8}\b/g, '')
       .replace(/\s+/g, ' ')
       .trim();
   }
   if (!payerName && payerPhone) {
     const phoneCore = payerPhone.slice(1);
     const afterPhone = cleaned.match(
-      new RegExp(`${phoneCore}[\\s,:-]+([A-Za-zÀ-ÖØ-öø-ÿ' ]{2,60}?)(?=\\.|,|;|\\bRef\\b|\\bID\\b|\\bsolde\\b|\\bNouveau\\b|$)`, 'i'),
+      new RegExp(`${phoneCore}[\\s,:-]+([A-Za-zÀ-ÖØ-öø-ÿ' ]{2,60}?)(?=\\s*(?:\\.|,|;|\\bRef\\b|\\bID\\b|\\bTID\\b|\\bTransaction\\b|\\bTrans\\.?\\b|\\ble\\b|\\bau\\b|\\bon\\b|\\bsolde\\b|\\bNouveau\\b|$))`, 'i'),
     );
     const beforePhone = cleaned.match(
       new RegExp(`([A-Za-zÀ-ÖØ-öø-ÿ' ]{2,60}?)[\\s,:-]+(?:\\+?243|0)${phoneCore}`, 'i'),

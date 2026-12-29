@@ -91,7 +91,7 @@ export interface StoredDailyReport {
   smsText: string;
   smsParts: string[];
   adminPhones: string[];
-  dispatchStatus: 'sent' | 'queued' | 'failed';
+  dispatchStatus: OutboundDeliveryStatus;
   createdAt: string;
 }
 

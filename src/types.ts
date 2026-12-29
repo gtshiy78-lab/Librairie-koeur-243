@@ -207,6 +207,10 @@ export interface OutboundSmsDiagnostics {
   hasPhone: boolean;
   hasSmsText: boolean;
   smsTextLength: number;
+  adminPhonesCount?: number;
+  maskedAdminPhones?: string[];
+  hasSmsParts?: boolean;
+  smsPartsCount?: number;
   idempotencyKey?: string;
   orderId?: string;
   httpStatus?: number;
@@ -229,6 +233,19 @@ export interface OutboundSmsJob {
   smsPartsCount?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface StoredDailyReportSummary {
+  reportDate: string;
+  totalOrders: number;
+  totalBooksSold: number;
+  salesCdf: number;
+  salesUsd: number;
+  receivedCdf: number;
+  receivedUsd: number;
+  smsPartsCount?: number;
+  dispatchStatus: OutboundDeliveryStatus;
+  createdAt: string;
 }
 
 export interface AdminIntegrationStatus {
@@ -256,6 +273,7 @@ export interface AdminIntegrationStatus {
   };
   inboundConfirmations: InboundConfirmation[];
   outboundJobs: OutboundSmsJob[];
+  dailyReports?: StoredDailyReportSummary[];
   auditLogs?: AuditLogEntry[];
   lastScheduledDailyReportDate: string;
 }

@@ -11,6 +11,10 @@ export interface OutboundSmsDiagnostics {
   hasPhone: boolean;
   hasSmsText: boolean;
   smsTextLength: number;
+  adminPhonesCount?: number;
+  maskedAdminPhones?: string[];
+  hasSmsParts?: boolean;
+  smsPartsCount?: number;
   idempotencyKey?: string;
   orderId?: string;
   httpStatus?: number;

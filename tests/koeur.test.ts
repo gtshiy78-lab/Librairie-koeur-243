@@ -8,7 +8,11 @@ import { PDFDocument } from 'pdf-lib';
 import { createApp } from '../server';
 import { getCanonicalBook, SERVER_CATALOG } from '../server/catalog';
 import { getServerConfig } from '../server/config';
-import { buildDailyReport, splitSmsIntoParts } from '../server/dailyReport';
+import {
+  buildDailyReport,
+  parseLubumbashiTimestamp,
+  splitSmsIntoParts,
+} from '../server/dailyReport';
 import {
   buildClientSmsPayload,
   isAlreadyDispatchedStatus,
@@ -26,7 +30,9 @@ import {
 import { reconcileConfirmation } from '../server/reconciliation';
 import {
   normalizeName,
+  normalizeTransactionRef,
   parseMobileMoneySms,
+  parsePositiveNumber,
   verifySmsSender,
 } from '../server/smsParser';
 import { KoeurDurableStore, type MirroredOrder } from '../server/store';
@@ -993,6 +999,228 @@ describe('Librairie Koeur — Suite de verification complete (24 scenarios)', ()
       );
     } finally {
       await new Promise<void>((resolve) => receiver.close(() => resolve()));
+    }
+  });
+
+  it('32. smsParser : separateurs de milliers, +243, reference sans ponctuation finale, date ignoree dans le nom', () => {
+    assert.equal(parsePositiveNumber('28,500'), 28500);
+    assert.equal(parsePositiveNumber('28.500'), 28500);
+    assert.equal(parsePositiveNumber('1 000,50'), 1000.5);
+    assert.equal(parsePositiveNumber('15.50'), 15.5);
+    assert.equal(parsePositiveNumber('0'), null);
+    assert.equal(parsePositiveNumber('-100'), null);
+
+    assert.equal(normalizeTransactionRef('CI261229.1500.ABC.'), 'CI261229_1500_ABC');
+    assert.equal(normalizeTransactionRef('CI261229.1500.ABC'), 'CI261229_1500_ABC');
+
+    const parsed = parseMobileMoneySms(
+      'Trans ID: CI261229.1500.ABC. Vous avez recu 1 000,50 CDF de +243976774487 JEAN MBUYI le 29/12/2026.',
+    );
+    assert.equal(parsed.transactionRef, 'CI261229_1500_ABC');
+    assert.equal(parsed.currency, 'CDF');
+    assert.equal(parsed.amountReceived, 1000.5);
+    assert.equal(parsed.payerPhone, '0976774487');
+    assert.equal(parsed.payerName, 'JEAN MBUYI');
+    assert.equal(parsed.isMalformed, false);
+  });
+
+  it('33. parseLubumbashiTimestamp : horodatage naif interprete en Africa/Lubumbashi (+02:00)', () => {
+    const naive = parseLubumbashiTimestamp('2026-12-29T15:00:00');
+    assert.equal(naive.valid, true);
+    assert.equal(naive.assumedTimezone, true);
+    assert.equal(naive.iso, '2026-12-29T13:00:00.000Z');
+
+    const explicitUtc = parseLubumbashiTimestamp('2026-12-29T15:00:00Z');
+    assert.equal(explicitUtc.valid, true);
+    assert.equal(explicitUtc.assumedTimezone, false);
+    assert.equal(explicitUtc.iso, '2026-12-29T15:00:00.000Z');
+  });
+
+  it('34. /api/macrodroid/confirm : bloque {lv=...}, JSON mal forme, gere 28,500 et anti-doublon avec point final', async () => {
+    const unresolved = await postJson(
+      port,
+      '/api/macrodroid/confirm',
+      {
+        payerName: 'Test',
+        payerPhone: '0976774487',
+        amountReceived: '1000',
+        currency: 'CDF',
+        transactionRef: '{lv=lk_transactionRef}',
+        rawSms: 'Trans ID CI123456 recu 1000 CDF',
+      },
+      { 'x-macrodroid-secret': TEST_SECRET },
+    );
+    assert.equal(unresolved.status, 400);
+    assert.equal(unresolved.data.paymentValidated, false);
+
+    // Malformed JSON body must return clean HTTP 400 JSON
+    const badJsonStatus = await new Promise<{ status: number; body: Record<string, unknown> }>(
+      (resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/macrodroid/confirm',
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-macrodroid-secret': TEST_SECRET,
+            },
+          },
+          (res) => {
+            let buf = '';
+            res.on('data', (c) => (buf += c));
+            res.on('end', () =>
+              resolve({ status: res.statusCode || 0, body: JSON.parse(buf) as Record<string, unknown> }),
+            );
+          },
+        );
+        req.on('error', reject);
+        req.write('{"rawSms": "ligne 1\nligne 2"}');
+        req.end();
+      },
+    );
+    assert.equal(badJsonStatus.status, 400);
+    assert.equal(badJsonStatus.body.paymentValidated, false);
+
+    // Accept "28,500" with trailing dot on ref; must normalize & never auto-claim validated payment in HTTP 202
+    const first = await postJson(
+      port,
+      '/api/macrodroid/confirm',
+      {
+        payerName: 'Jean Mbuyi',
+        payerPhone: '0976774487',
+        senderNumber: '436',
+        amountReceived: '28,500',
+        currency: 'CDF',
+        transactionRef: 'CI261229.1500.Z1.',
+        receivedAt: '2026-12-29T15:00:00',
+        rawSms: 'Trans. ID: CI261229.1500.Z1. Vous avez recu 28,500 CDF de 0976774487 JEAN MBUYI.',
+      },
+      { 'x-macrodroid-secret': TEST_SECRET },
+    );
+    assert.equal(first.status, 202);
+    assert.equal(first.data.paymentValidated, false);
+    assert.equal(first.data.transactionRef, 'CI261229_1500_Z1');
+    assert.equal(first.data.receivedAtNormalized, '2026-12-29T13:00:00.000Z');
+    assert.equal(first.data.receivedAtTimezoneAssumed, true);
+
+    // Duplicate without trailing dot must be blocked with 409
+    const dup = await postJson(
+      port,
+      '/api/macrodroid/confirm',
+      {
+        payerName: 'Jean Mbuyi',
+        payerPhone: '0976774487',
+        senderNumber: '436',
+        amountReceived: '28500',
+        currency: 'CDF',
+        transactionRef: 'CI261229.1500.Z1',
+        receivedAt: '2026-12-29T15:00:00',
+        rawSms: 'Trans. ID: CI261229.1500.Z1 Vous avez recu 28500 CDF de 0976774487 JEAN MBUYI.',
+      },
+      { 'x-macrodroid-secret': TEST_SECRET },
+    );
+    assert.equal(dup.status, 409);
+    assert.equal(dup.data.status, 'duplicate');
+    assert.equal(dup.data.paymentValidated, false);
+  });
+
+  it('35. Callback /api/macrodroid/report-status : auth, transitions et mise a jour du rapport', async () => {
+    const rptStorePath = path.join(tmpDir, 'rpt_store.json');
+    const rptStore = new KoeurDurableStore(rptStorePath);
+    const built = buildDailyReport({
+      reportDate: '2026-12-29',
+      adminPhones: ['0990000001'],
+      orders: [],
+      confirmations: [],
+    });
+    rptStore.addOutboundJob({
+      id: 'rpt_cb_1',
+      target: 'daily_report',
+      eventType: 'librairie_koeur_rapport',
+      recipientPhones: ['0990000001'],
+      payload: {
+        event: 'librairie_koeur_rapport',
+        reportDate: '2026-12-29',
+        adminPhones: ['0990000001'],
+        smsText: built.smsText,
+        smsParts: built.smsParts,
+      },
+      status: 'webhook_dispatched',
+      attempts: 1,
+      reportDate: '2026-12-29',
+      smsPartsCount: built.smsParts.length,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    rptStore.saveDailyReport(
+      {
+        reportDate: '2026-12-29',
+        totalOrders: 0,
+        totalBooksSold: 0,
+        salesCdf: 0,
+        salesUsd: 0,
+        receivedCdf: 0,
+        receivedUsd: 0,
+        smsText: built.smsText,
+        smsParts: built.smsParts,
+        adminPhones: ['0990000001'],
+        dispatchStatus: 'webhook_dispatched',
+        createdAt: new Date().toISOString(),
+      },
+      false,
+    );
+
+    const rptApp = createApp(rptStore);
+    let rptServer!: http.Server;
+    let rptPort = 0;
+    await new Promise<void>((resolve) => {
+      rptServer = rptApp.listen(0, '127.0.0.1', () => {
+        const addr = rptServer.address();
+        rptPort = typeof addr === 'object' && addr ? addr.port : 0;
+        resolve();
+      });
+    });
+
+    try {
+      const noSecret = await postJson(rptPort, '/api/macrodroid/report-status', {
+        jobId: 'rpt_cb_1',
+        status: 'macrodroid_received',
+      });
+      assert.equal(noSecret.status, 401);
+
+      const recv = await postJson(
+        rptPort,
+        '/api/macrodroid/report-status',
+        { jobId: 'rpt_cb_1', status: 'macrodroid_received' },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(recv.status, 200);
+      assert.equal(recv.data.status, 'macrodroid_received');
+
+      const sent = await postJson(
+        rptPort,
+        '/api/macrodroid/report-status',
+        { reportDate: '2026-12-29', status: 'sms_sent' },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(sent.status, 200);
+      assert.equal(sent.data.status, 'sms_sent');
+
+      // Anti-downgrade guard
+      const downgrade = await postJson(
+        rptPort,
+        '/api/macrodroid/report-status',
+        { jobId: 'rpt_cb_1', status: 'macrodroid_received' },
+        { 'x-macrodroid-secret': TEST_SECRET },
+      );
+      assert.equal(downgrade.status, 200);
+      assert.equal(downgrade.data.status, 'sms_sent');
+      assert.equal(rptStore.hasReportBeenSent('2026-12-29'), true);
+      assert.equal(rptStore.getDailyReports(1)[0].dispatchStatus, 'sms_sent');
+    } finally {
+      await new Promise<void>((resolve) => rptServer.close(() => resolve()));
     }
   });
 });

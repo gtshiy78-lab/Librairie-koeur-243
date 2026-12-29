@@ -109,6 +109,14 @@ export function AdminDashboard({
             netRefundAmount: o.netRefundAmount,
             codeValidated: Boolean(o.codeValidated),
             ...(o.validationCodeHash ? { validationCodeHash: o.validationCodeHash } : {}),
+            ...(typeof o.createdAt === 'object' &&
+            o.createdAt !== null &&
+            'toDate' in o.createdAt &&
+            typeof (o.createdAt as { toDate: () => Date }).toDate === 'function'
+              ? { createdAtIso: (o.createdAt as { toDate: () => Date }).toDate().toISOString() }
+              : typeof o.createdAt === 'string'
+                ? { createdAtIso: o.createdAt }
+                : {}),
           })),
         }),
       });
@@ -248,21 +256,19 @@ export function AdminDashboard({
         },
         body: JSON.stringify({
           reportDate: report.reportDate,
-          summaryText: report.summaryText,
-          metrics: {
-            totalOrders: report.totalOrders,
-            totalBooksSold: report.totalBooksSold,
-            salesUsd: report.salesUsd,
-            salesCdf: report.salesCdf,
-          },
         }),
       });
-      const data = (await res.json()) as { status?: string; message?: string };
+      const data = (await res.json()) as { status?: string; message?: string; error?: string };
       await onSaveReport({
         ...report,
-        dispatchStatus: data.status === 'sent' ? 'sent' : 'queued',
+        dispatchStatus:
+          data.status === 'sms_sent' || data.status === 'sent'
+            ? 'sent'
+            : data.status === 'webhook_dispatched'
+              ? 'queued'
+              : 'pending',
       });
-      onNotify(data.message || 'Rapport quotidien enregistré.');
+      onNotify(data.message || data.error || 'Rapport quotidien enregistré.');
       void fetchIntegrationStatus();
     } catch {
       onNotify('Impossible d’envoyer le rapport pour le moment.');
@@ -823,8 +829,18 @@ export function AdminDashboard({
                         </p>
                         {diag && (
                           <p className="text-[11px] text-ink-muted break-words tabular-nums">
-                            Tél : {diag.maskedPhone} · phone: {diag.hasPhone ? 'OK' : 'ABSENT'} ·
-                            smsText: {diag.hasSmsText ? `OK (${diag.smsTextLength} car.)` : 'ABSENT'}
+                            {job.target === 'daily_report' ? (
+                              <>
+                                Admins ({diag.adminPhonesCount ?? 0}) : {diag.maskedPhone} ·
+                                smsParts: {diag.hasSmsParts ? `OK (${diag.smsPartsCount ?? 0} partie(s))` : 'ABSENT'} ·
+                                smsText: {diag.hasSmsText ? `OK (${diag.smsTextLength} car.)` : 'ABSENT'}
+                              </>
+                            ) : (
+                              <>
+                                Tél : {diag.maskedPhone} · phone: {diag.hasPhone ? 'OK' : 'ABSENT'} ·
+                                smsText: {diag.hasSmsText ? `OK (${diag.smsTextLength} car.)` : 'ABSENT'}
+                              </>
+                            )}
                             {diag.httpStatus !== undefined ? ` · HTTP ${diag.httpStatus}` : ''}
                             {diag.responsePreview ? ` · Réponse: "${diag.responsePreview}"` : ''}
                           </p>

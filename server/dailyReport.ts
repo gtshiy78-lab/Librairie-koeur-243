@@ -98,6 +98,41 @@ export function getLubumbashiNow(): { date: string; time: string } {
 }
 
 /**
+ * Parses an incoming ISO-like timestamp into epoch ms.
+ * If no timezone suffix (Z or ±HH:MM) is provided (e.g. "2026-12-29T15:00:00" from MacroDroid),
+ * it is interpreted in Africa/Lubumbashi (+02:00) instead of the server's UTC timezone.
+ */
+export function parseLubumbashiTimestamp(raw?: string | null): {
+  iso: string;
+  ms: number;
+  assumedTimezone: boolean;
+  valid: boolean;
+} {
+  const value = String(raw || '').trim();
+  if (!value) {
+    const now = new Date();
+    return { iso: now.toISOString(), ms: now.getTime(), assumedTimezone: false, valid: true };
+  }
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value);
+  const normalizedSpace = value.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)/, '$1T$2');
+  const candidate =
+    !hasExplicitTz && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/.test(normalizedSpace)
+      ? `${normalizedSpace}+02:00`
+      : normalizedSpace;
+  const dt = new Date(candidate);
+  if (Number.isNaN(dt.getTime())) {
+    const now = new Date();
+    return { iso: now.toISOString(), ms: now.getTime(), assumedTimezone: false, valid: false };
+  }
+  return {
+    iso: dt.toISOString(),
+    ms: dt.getTime(),
+    assumedTimezone: !hasExplicitTz && candidate.endsWith('+02:00'),
+    valid: true,
+  };
+}
+
+/**
  * Splits a long report SMS into ordered parts without losing any characters or lines.
  * Each part includes a prefix like "[1/3] ".
  */
